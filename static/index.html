@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ta">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Talkeep · a voice verandah for elders</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;800&family=Noto+Sans+Tamil:wght@400;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">Tal<span>k</span>eep</div>
+    <div class="tagline">India's lost verandah, rebuilt in voice · Gemini Live on Google Cloud</div>
+  </header>
+
+  <main class="layout">
+    <!-- 1 · Elder home: one button, large type, everything by voice -->
+    <section class="phone" aria-label="Elder home">
+      <div class="greet" id="greet">வணக்கம்</div>
+      <div class="when" id="when"></div>
+      <button class="talk" id="talk" aria-live="polite">
+        <span><span class="big" id="talkBig">பேசலாமா?</span><span class="small" id="talkSmall">Tap &amp; talk</span></span>
+      </button>
+      <div class="hint" id="hint">Tamil, Tanglish, Hindi, Hinglish… just speak</div>
+      <div class="cards" id="cards"></div>
+    </section>
+
+    <!-- Under the hood: what the judges need to see -->
+    <section class="hood" aria-label="Under the hood">
+      <div class="row" style="justify-content: space-between">
+        <h2>Under the hood</h2>
+        <a class="btn" href="/family" target="_blank">Family view ↗</a>
+      </div>
+      <div class="row">
+        <span class="badge" id="status">Status: <strong>idle</strong></span>
+        <span class="badge" id="latency" title="Elder stops speaking → first agent audio, measured in the browser">Voice-to-voice: <strong>–</strong></span>
+        <span class="badge" id="model">Model: <strong>–</strong></span>
+        <span class="badge" id="tools">Actions: <strong>0</strong></span>
+      </div>
+      <div class="cols">
+        <div class="box" id="transcript"><h3>Live transcript</h3></div>
+        <div class="box" id="actions"><h3>Action log · tools → backend</h3></div>
+      </div>
+      <form class="typed" id="typed">
+        <input id="typedText" placeholder="Type instead (testing only), e.g. Madurai pathi yaaravadhu pesuraangala?" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+    </section>
+  </main>
+  <div class="toast" id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
