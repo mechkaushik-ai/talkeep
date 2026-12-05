@@ -93,6 +93,18 @@ def test_bad_tool_calls_return_errors_not_exceptions(tools):
     assert "error" in run(tools.run_tool("fly_to_moon", {}))
 
 
+def test_usage_cost_prices_each_modality():
+    from google.genai import types
+    from agent import usage_cost
+    m = types.ModalityTokenCount
+    u = types.UsageMetadata(
+        prompt_token_count=1_000_000, response_token_count=1_000_000,
+        prompt_tokens_details=[m(modality="AUDIO", token_count=500_000), m(modality="TEXT", token_count=500_000)],
+        response_tokens_details=[m(modality="AUDIO", token_count=1_000_000)])
+    assert usage_cost(u) == pytest.approx(1.50 + 0.375 + 12.00)
+    assert usage_cost(types.UsageMetadata(prompt_token_count=1_000_000)) == pytest.approx(3.00)  # no breakdown
+
+
 def test_http_api(tools):
     from fastapi.testclient import TestClient
     import server

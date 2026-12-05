@@ -41,6 +41,7 @@ flowchart LR
 | Capability | How | Where |
 |---|---|---|
 | Native real-time voice | Gemini Live audio-to-audio, streamed PCM both ways; voice-to-voice latency badge in the UI; `interrupted` events flush playback | `server.py`, `static/app.js` |
+| Commercial viability, measured | Live session-cost badge computed from Gemini's own usage metadata at list prices, including context re-billed each turn | `agent.py` `usage_cost`, `static/app.js` |
 | Vernacular, code-switched | Persona mirrors the elder's language mix; native audio needs no separate speech-to-text | `agent.py` `system_prompt` |
 | Meaningful Gemini use | Gemini picks listen / tell / connect / protect from intent, mood, oor and history; a second model curates stories | `agent.py` |
 | Actionable execution | 11 typed, **blocking** function declarations write to a real database; each call is shown in the action log and the family view | `tools.py` |
@@ -100,7 +101,7 @@ Use headphones when testing on a laptop, so the agent never hears its own voice.
 
 ## Cost
 
-At `gemini-3.8-live` list prices ($3 per 1M audio tokens in, $12 per 1M out, 25 tokens per second), a minute costs about $0.0045 of elder audio and $0.018 of agent audio before context re-billing. Sliding-window compression is on to cap that re-billing. Cloud Run at this scale stays inside the free tier. A full day of building and demos fits easily inside a $100 credit.
+At `gemini-3.8-live` list prices ($3 per 1M audio tokens in, $12 per 1M out, 25 tokens per second), a minute costs about $0.0045 of elder audio and $0.018 of agent audio before context re-billing. Sliding-window compression is on to cap that re-billing. The under-the-hood panel shows each session's cost from Gemini's own usage metadata, so the per-elder figure is measured, not assumed. Cloud Run at this scale stays inside the free tier. A full day of building and demos fits easily inside a $100 credit.
 
 ## Repo layout
 

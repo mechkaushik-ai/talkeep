@@ -6,6 +6,7 @@ let nextTime = 0, sources = [];
 let lastVoiceAt = 0, userSpoke = false, awaitingFirstAudio = true;
 let bubble = { user: null, agent: null };
 let toolCount = 0;
+let sessionUsd = 0, sessionTokens = 0, sessionStart = 0;
 const VOICE_RMS = 0.02; // mic level that counts as the elder speaking (for the latency badge only)
 
 const STATES = {
@@ -149,6 +150,9 @@ function onEvent(ev) {
   switch (ev.type) {
     case "ready":
       ready = true;
+      sessionUsd = 0;
+      sessionTokens = 0;
+      sessionStart = performance.now();
       $("#model strong").textContent = ev.model;
       setState("listening");
       break;
@@ -170,6 +174,15 @@ function onEvent(ev) {
       logAction(ev.name, ev.args, ev.result);
       cardForTool(ev.name, ev.result);
       break;
+    case "usage": {
+      sessionUsd += ev.usd;
+      sessionTokens += ev.tokens;
+      const mins = Math.max((performance.now() - sessionStart) / 60000, 0.1);
+      const b = $("#cost");
+      b.querySelector("strong").textContent = `$${sessionUsd.toFixed(3)}`;
+      b.title = `${sessionTokens} tokens · ≈ $${(sessionUsd / mins).toFixed(3)}/min over ${mins.toFixed(1)} min · gemini-3.8-live list prices`;
+      break;
+    }
     case "error":
       toast(ev.message);
       break;

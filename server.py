@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from google.genai import types
 
 import tools
-from agent import LIVE_MODEL, client, live_config
+from agent import LIVE_MODEL, client, live_config, usage_cost
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("talkeep")
@@ -114,6 +114,9 @@ async def gemini_to_browser(ws: WebSocket, session) -> None:
                     await ws.send_json({"type": "turn_complete"})
             if resp.tool_call:
                 await handle_tool_call(ws, session, resp.tool_call)
+            if resp.usage_metadata:  # real token counts -> live cost badge, so unit economics are measured
+                u = resp.usage_metadata
+                await ws.send_json({"type": "usage", "usd": usage_cost(u), "tokens": u.total_token_count or 0})
             if resp.go_away:
                 await ws.send_json({"type": "error", "message": "Session ending soon (Gemini go_away). Tap to reconnect."})
 

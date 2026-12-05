@@ -124,6 +124,22 @@ def live_config(e: dict) -> types.LiveConnectConfig:
     )
 
 
+# gemini-3.8-live list prices on Vertex AI, USD per 1M tokens (Dec 2026). Update if pricing changes.
+PRICE_IN = {"AUDIO": 3.00, "TEXT": 0.75}
+PRICE_OUT = {"AUDIO": 12.00, "TEXT": 4.50}
+
+
+def usage_cost(u: types.UsageMetadata) -> float:
+    """USD for one usage report. Context re-billed each turn is included, because Gemini counts it in prompt tokens."""
+    def side(details, total, prices):
+        if details:
+            return sum((d.token_count or 0) * prices.get(d.modality.name if d.modality else "", prices["AUDIO"])
+                       for d in details)
+        return (total or 0) * prices["AUDIO"]  # no breakdown: price everything as audio (the dearer rate)
+    return (side(u.prompt_tokens_details, u.prompt_token_count, PRICE_IN)
+            + side(u.response_tokens_details, u.response_token_count, PRICE_OUT)) / 1e6
+
+
 CURATE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
