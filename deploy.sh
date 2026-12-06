@@ -24,7 +24,7 @@ gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
   artifactregistry.googleapis.com aiplatform.googleapis.com --project "$PROJECT_ID"
 
 echo "2/3 Granting the compute service account build + Gemini access"
-for ROLE in roles/run.builder roles/aiplatform.user; do
+for ROLE in roles/run.builder roles/serviceusage.serviceUsageConsumer roles/aiplatform.user; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:${SA}" --role="$ROLE" --condition=None --quiet >/dev/null
 done
