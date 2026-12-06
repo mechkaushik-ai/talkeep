@@ -46,8 +46,12 @@
         ${nudge ? `<div class="tile nudge"><h3>Gentle nudge</h3><b>${esc(nudge.message)}</b><div>${when(nudge.created_at)}</div></div>` : ""}
         <div class="tile"><h3>Mood</h3><div class="num">${first ?? "–"} → ${last ?? "–"}</div>${spark(f.moods)}<div class="tagline">${esc(f.moods[f.moods.length - 1]?.note || "")}</div></div>
         <div class="tile"><h3>Time not alone</h3><div class="num">${f.minutes_with_talkeep} min</div><div>${f.rooms_joined} live room${f.rooms_joined === 1 ? "" : "s"} joined</div></div>
+        <div class="tile ${f.scams_stopped ? "urgent" : ""}"><h3>Kavach · scams stopped</h3><div class="num">${f.scams_stopped}</div>
+          ${list(f.scam_checks, (c) => `<li>${esc(c.verdict)} · ${esc(c.message)} · ${when(c.created_at)}</li>`, "No suspicious calls yet")}</div>
         <div class="tile"><h3>Stories told</h3><div class="num">${f.stories.length}</div><div>${published} now an episode</div>
-          ${list(f.stories, (s) => `<li>${esc(s.title_en || s.title)} ${s.public ? "· public" : "· family only"}</li>`, "None yet")}</div>
+          ${list(f.stories, (s) => `<li><a href="/story/${encodeURIComponent(s.id)}" target="_blank">${esc(s.title_en || s.title)}</a> ${s.public ? "· public" : "· family only"}${s.book_ready ? " · 📖 ready" : ""}</li>`, "None yet")}</div>
+        <div class="tile"><h3>Shown to Thinnai</h3>
+          ${list(f.documents, (d) => { const x = JSON.parse(d.facts || "{}"); return `<li>${esc(d.kind)} · ${esc((x.medicine_names || []).join(", ") || x.issuer || x.summary_for_elder || "")}</li>`; }, "No photos yet")}</div>
         <div class="tile"><h3>Buddy calls</h3><div class="num">${f.calls.length}</div>
           ${list(f.calls, (c) => `<li>${esc(c.buddy_name)} · ${when(c.when_iso)}</li>`, "None booked")}</div>
         <div class="tile"><h3>Reminders</h3>

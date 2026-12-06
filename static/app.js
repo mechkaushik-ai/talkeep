@@ -59,7 +59,19 @@ function cardForTool(name, r) {
     case "play_story":
       return addCard(`<b>▶ ${esc(r.title)}</b><span class="sub">${esc(r.teller)}, ${r.teller_age} · ${esc(r.oor)} ${esc(r.year)}</span>`);
     case "save_story":
-      return addCard(`<b>★ ${esc(r.title)}</b><span class="sub">${r.public ? "Your story is live for " : "Saved for "}${esc(r.audience)}</span>`, "good");
+      return addCard(`<b>★ ${esc(r.title)}</b><span class="sub">${r.public ? "Your story is live for " : "Saved for "}${esc(r.audience)} · ` +
+        `<a href="${esc(r.storybook)}" target="_blank">Oor Radio episode + picture book ↗</a></span>`, "good");
+    case "check_scam": {
+      const bad = r.verdict === "SCAM";
+      return addCard(`<b>🛡 Kavach: ${bad ? "SCAM. Cut the call." : esc(r.verdict)}</b><span class="sub">${esc(r.category)}` +
+        `${r.family_alerted ? " · " + esc(r.family_alerted) + " alerted" : ""} · ${esc(r.checked_with)}</span>`, bad ? "alert" : "warm", "kavach");
+    }
+    case "read_document":
+      return addCard(`<b>📄 ${esc((r.medicine_names || []).join(", ") || r.issuer || "Document read")}</b>` +
+        `<span class="sub">${esc(r.summary_for_elder)}${r.expiry ? " · exp " + esc(r.expiry) : ""}</span>`, "", "show");
+    case "whats_today":
+      return addCard(`<b>🪔 ${esc((r.festivals || []).join(", ") || "Today")}</b><span class="sub">${esc(r.tithi || "")}` +
+        `${r.rahu_kalam ? " · rahu kalam " + esc(r.rahu_kalam) : ""}</span>`, "warm", "today");
     case "schedule_call":
       return addCard(`<b>☎ ${esc(r.buddy)}</b><span class="sub">Thinnai buddy call · ${esc(fmtWhen(r.when))}</span>`, "", "call");
     case "set_reminder":
@@ -98,7 +110,7 @@ function say(role, text) {
 
 function logAction(name, args, result) {
   const d = document.createElement("div");
-  d.className = "act" + (name === "escalate_helpline" ? " danger" : "");
+  d.className = "act" + (name === "escalate_helpline" || (name === "check_scam" && result.verdict === "SCAM") ? " danger" : "");
   const { _ms, ...rest } = result;
   d.innerHTML = `<b>${esc(name)}</b> <span class="t">${new Date().toLocaleTimeString()} · ${_ms} ms</span>\n` +
     `args: ${esc(JSON.stringify(args))}\n→ ${esc(JSON.stringify(rest).slice(0, 260))}`;
@@ -236,6 +248,23 @@ function stop() {
 }
 
 $("#talk").onclick = () => (active ? stop() : start());
+
+// "Show Thinnai": phone camera (or file picker on a laptop) -> one resized JPEG into the live session
+$("#showFile").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return toast("Tap the orange button first, then show Thinnai.");
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * scale);
+  c.height = Math.round(img.height * scale);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  const data = c.toDataURL("image/jpeg", 0.8).split(",")[1];
+  ws.send(JSON.stringify({ type: "image", data }));
+  addCard(`<b>📷 Showing Thinnai…</b><span class="sub">${esc(file.name || "camera photo")}</span>`, "", "show");
+};
 $("#typed").onsubmit = (e) => {
   e.preventDefault();
   const text = $("#typedText").value.trim();

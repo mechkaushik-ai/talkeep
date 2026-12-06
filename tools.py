@@ -5,13 +5,24 @@ SQLite keeps the prototype to one file and zero setup. On Cloud Run it lives in
 shortcut: single-instance SQLite, swap for Firestore before running more than one Cloud Run instance.
 """
 
+import asyncio
+import inspect
 import json
 import os
+import re
+import secrets
 import sqlite3
+import wave
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 IST = timezone(timedelta(hours=5, minutes=30))
 DB_PATH = os.environ.get("DB_PATH", "/tmp/talkeep.db")
+MEDIA_DIR = Path(os.environ.get("MEDIA_DIR", "/tmp/talkeep_media"))  # storybook illustrations
+STORY_ID = re.compile(r"^[a-z]+-[a-z0-9-]+$")  # ids we generate; anything else never reaches the filesystem
+_BACKGROUND: set = set()  # keeps background episode tasks alive until they finish
+# shortcut: one live session per server (one demo elder); key these by session id before serving several elders.
+LIVE = {"last_image": None, "voice_clip": None}  # set by server.py: latest photo (memory only) and a voice-clip getter
 ELDER_ID = 1  # the prototype serves one demo elder
 
 SCHEMA = """
@@ -22,7 +33,9 @@ CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, title TEXT, oor TEXT, lan
   listeners INTEGER, host TEXT, now_speaking TEXT);
 CREATE TABLE IF NOT EXISTS stories (id TEXT PRIMARY KEY, title TEXT, title_en TEXT, teller TEXT,
   teller_age INTEGER, oor TEXT, language TEXT, topic TEXT, year TEXT, transcript TEXT, summary TEXT,
-  tags TEXT, public INTEGER, plays INTEGER DEFAULT 0, elder_id INTEGER, created_at TEXT);
+  tags TEXT, public INTEGER, plays INTEGER DEFAULT 0, elder_id INTEGER, created_at TEXT, book TEXT, image TEXT, audio TEXT);
+CREATE TABLE IF NOT EXISTS documents (id INTEGER PRIMARY KEY AUTOINCREMENT, elder_id INTEGER, kind TEXT,
+  facts TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS buddies (id TEXT PRIMARY KEY, name TEXT, age INTEGER, oor TEXT,
   language TEXT, interests TEXT);
 CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTOINCREMENT, elder_id INTEGER, buddy_id TEXT,
@@ -179,7 +192,7 @@ async def save_story(title: str, story_text: str, language: str, consent_public:
     e = elder()
     curated = await curate_story(title, story_text, language)
     public = bool(consent_public) and curated.get("safe", True)
-    story_id = f"ep-{int(datetime.now().timestamp() * 1000)}"
+    story_id = f"ep-{int(datetime.now().timestamp())}-{secrets.token_hex(4)}"  # unguessable: the link is the share
     tags = curated.get("tags") or []
     with connect() as con:
         con.execute(
@@ -190,10 +203,114 @@ async def save_story(title: str, story_text: str, language: str, consent_public:
              curated.get("summary") or story_text[:140], ",".join(tags), int(public), ELDER_ID, now_iso()),
         )
         listeners = con.execute("SELECT COALESCE(SUM(listeners),0) FROM rooms WHERE oor=?", (e["oor"],)).fetchone()[0]
+    # Episode audio and the picture book take ~10-30 s of Gemini calls, so they are built after the elder hears this.
+    clip = LIVE["voice_clip"]() if LIVE["voice_clip"] else b""
+    task = asyncio.get_running_loop().create_task(build_episode(story_id, clip))
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
     return {"saved": True, "episode_id": story_id, "title": curated.get("title") or title,
             "title_en": curated.get("title_en"), "tags": tags, "public": public,
             "audience": f"{listeners} listeners from {e['oor']} + family" if public else "family only",
-            "held_for_review": bool(consent_public) and not public}
+            "held_for_review": bool(consent_public) and not public,
+            "storybook": f"/story/{story_id}",
+            "tell_elder": f"Your own voice becomes an Oor Radio episode, with a picture-book page for {e['family_name']}'s children."}
+
+
+def write_wav(name: str, pcm: bytes, rate: int) -> str:
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(MEDIA_DIR / name), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return name
+
+
+async def build_episode(story_id: str, voice_clip: bytes) -> None:
+    """Oor Radio episode (two-voice Gemini TTS intro + the elder's real voice + outro) and a bilingual picture-book page."""
+    from agent import make_book, speak
+
+    with connect() as con:
+        s = con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone()
+    try:
+        book, image = await make_book(s["title"], s["transcript"], s["language"], s["teller"], s["oor"])
+    except Exception as exc:  # no book is fine; the story itself is already saved
+        print(f"storybook failed for {story_id}: {exc!r}")
+        return
+    image_name = ""
+    if image:
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        image_name = f"{story_id}.png"
+        (MEDIA_DIR / image_name).write_bytes(image)
+    audio = []  # played in order on /story/<id>; separate files avoid resampling 16 kHz voice to 24 kHz TTS
+    for part, script in (("intro", book.get("intro_script")), ("voice", None), ("outro", book.get("outro_script"))):
+        if part == "voice":
+            if voice_clip:
+                audio.append(write_wav(f"{story_id}-voice.wav", voice_clip, 16000))
+            continue
+        try:
+            pcm, rate = await speak(script)
+            audio.append(write_wav(f"{story_id}-{part}.wav", pcm, rate))
+        except Exception as exc:  # an episode without an intro still plays the elder's voice
+            print(f"episode {part} failed for {story_id}: {exc!r}")
+    with connect() as con:
+        con.execute("UPDATE stories SET book=?, image=?, audio=? WHERE id=?",
+                    (json.dumps(book, ensure_ascii=False), image_name, json.dumps(audio), story_id))
+
+
+async def check_scam(message_text: str, channel: str, asks: list | None = None, claimed_entity: str = "",
+                     money_already_sent: bool = False) -> dict:
+    """Kavach: circuit breaker and rule book first, then Gemini + Google Search. Family is alerted on a confirmed scam."""
+    from agent import kavach
+
+    e = elder()
+    verdict = await kavach(message_text, channel, list(asks or []), claimed_entity, bool(money_already_sent), e["language"])
+    family_alerted = ""
+    with connect() as con:
+        # DPDP: keep the category and channel, not the message itself
+        con.execute("INSERT INTO alerts (elder_id,kind,severity,message,recipient,created_at) VALUES (?,?,?,?,?,?)",
+                    (ELDER_ID, "scam_check", verdict["verdict"], f"{verdict['category']} via {channel}", "family view", now_iso()))
+        if verdict.get("urgent") and e["family_alerts_consent"]:
+            family_alerted = e["family_name"]
+            con.execute("INSERT INTO alerts (elder_id,kind,severity,message,recipient,created_at) VALUES (?,?,?,?,?,?)",
+                        (ELDER_ID, "family_alert", "critical",
+                         f"Kavach: possible {verdict['category'].split(' (')[0].lower()} on a {channel.replace('_', ' ')}. Call now.",
+                         e["family_name"], now_iso()))
+    return {**verdict, "family_alerted": family_alerted, "helplines": "1930 · cybercrime.gov.in · Chakshu on sancharsaathi.gov.in"}
+
+
+async def read_document(kind: str) -> dict:
+    """Show Thinnai: the photo the elder just showed, read into structured facts by Gemini Flash. The photo is not stored."""
+    from agent import read_document as read
+
+    jpeg = LIVE["last_image"]
+    if not jpeg:
+        return {"error": "No photo yet. Ask the elder to tap 'Show Thinnai' and take a photo."}
+    facts = await read(kind, jpeg, elder()["language"])
+    with connect() as con:
+        con.execute("INSERT INTO documents (elder_id,kind,facts,created_at) VALUES (?,?,?,?)",
+                    (ELDER_ID, kind, json.dumps(facts, ensure_ascii=False), now_iso()))
+    if facts.get("asks_for_money_or_otp"):
+        facts["next"] = "It asks for money or an OTP: call check_scam with what it says."
+    elif kind in ("medicine", "prescription"):
+        facts["next"] = "Ask how the doctor said to take it, then offer set_reminder. Never suggest a dose."
+    return facts
+
+
+_TODAY: dict = {}  # (date, oor) -> answer; one grounded lookup per town per day
+
+
+async def whats_today(oor: str = "") -> dict:
+    from agent import whats_today as lookup
+
+    e = elder()
+    key = (datetime.now(IST).date().isoformat(), oor or e["oor"])
+    if key not in _TODAY:
+        answer = await lookup(key[1], e["language"])
+        if answer.get("note") == "not found":
+            return answer  # do not cache a failure
+        _TODAY[key] = answer
+    return _TODAY[key]
 
 
 def match_buddy(language: str = "", oor: str = "", interest: str = "") -> dict:
@@ -267,6 +384,7 @@ def escalate_helpline(reason: str, severity: str, summary: str = "") -> dict:
 TOOLS = {f.__name__: f for f in [
     find_thinnai_rooms, join_room, find_stories, play_story, save_story, match_buddy,
     schedule_call, set_reminder, log_wellbeing, notify_family, escalate_helpline,
+    check_scam, read_document, whats_today,
 ]}
 
 
@@ -277,12 +395,14 @@ async def run_tool(name: str, args: dict) -> dict:
     try:
         if fn is None:
             result = {"error": f"Unknown tool {name}"}
-        elif name == "save_story":
+        elif inspect.iscoroutinefunction(fn):
             result = await fn(**args)
         else:
             result = fn(**args)
-    except (TypeError, ValueError) as exc:  # wrong or missing arguments from the model
+    except (TypeError, ValueError, KeyError) as exc:  # wrong or missing arguments from the model
         result = {"error": f"Bad arguments for {name}: {exc}"}
+    except Exception as exc:  # a failed side call must not end the elder's conversation
+        result = {"error": f"{name} could not finish: {type(exc).__name__}. Tell the elder kindly and carry on."}
     ms = int((datetime.now() - started).total_seconds() * 1000)
     with connect() as con:
         con.execute("INSERT INTO events (ts,tool,args,result,ms) VALUES (?,?,?,?,?)",
@@ -333,9 +453,31 @@ def family() -> dict:
             "moods": q("SELECT mood,note,created_at FROM wellbeing WHERE elder_id=? AND created_at>=? ORDER BY id", ELDER_ID, week_ago),
             "minutes_with_talkeep": round(seconds / 60, 1),
             "rooms_joined": joins,
-            "stories": q("SELECT id,title,title_en,public,tags,created_at FROM stories WHERE elder_id=? ORDER BY created_at DESC", ELDER_ID),
+            "stories": q("SELECT id,title,title_en,public,tags,created_at,(book IS NOT NULL) AS book_ready FROM stories "
+                         "WHERE elder_id=? ORDER BY created_at DESC", ELDER_ID),
             "calls": q("SELECT buddy_name,when_iso,status FROM calls WHERE elder_id=? ORDER BY id DESC", ELDER_ID),
             "reminders": q("SELECT text,when_iso,repeat FROM reminders WHERE elder_id=? ORDER BY id DESC", ELDER_ID),
-            "alerts": q("SELECT kind,severity,message,recipient,created_at FROM alerts WHERE elder_id=? ORDER BY id DESC LIMIT 5", ELDER_ID),
+            "alerts": q("SELECT kind,severity,message,recipient,created_at FROM alerts WHERE elder_id=? AND kind!='scam_check' "
+                        "ORDER BY id DESC LIMIT 5", ELDER_ID),
+            "scams_stopped": con.execute("SELECT COUNT(*) FROM alerts WHERE elder_id=? AND kind='scam_check' "
+                                         "AND severity IN ('SCAM','SUSPICIOUS')", (ELDER_ID,)).fetchone()[0],
+            "scam_checks": q("SELECT severity AS verdict,message,created_at FROM alerts WHERE elder_id=? AND kind='scam_check' "
+                             "ORDER BY id DESC LIMIT 4", ELDER_ID),
+            "documents": q("SELECT kind,facts,created_at FROM documents WHERE elder_id=? ORDER BY id DESC LIMIT 4", ELDER_ID),
             "events": q("SELECT ts,tool,ms FROM events ORDER BY id DESC LIMIT 12"),
         }
+
+
+def story(story_id: str) -> dict | None:
+    """One story with its picture book and episode files, for /story/<id>. Family-only stories are served too
+    (the link is the share); unknown ids return None."""
+    if not STORY_ID.match(story_id or ""):
+        return None
+    with connect() as con:
+        s = con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone()
+    if not s:
+        return None
+    s = dict(s)
+    s["book"] = json.loads(s["book"]) if s.get("book") else None
+    s["audio"] = json.loads(s["audio"]) if s.get("audio") else []
+    return s

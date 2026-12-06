@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$title · Oor Radio · Talkeep</title>
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="$title">
+  <meta property="og:description" content="$description">
+  <meta property="og:image" content="$og_image">
+  <meta property="og:url" content="$url">
+  <meta name="twitter:card" content="summary_large_image">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;800&family=Noto+Sans+Tamil:wght@400;700&family=Noto+Sans+Devanagari:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">Tal<span>k</span>eep</div>
+    <div class="tagline">Oor Radio · a story in an elder's own voice</div>
+  </header>
+  <main class="book">
+    $pending
+    $image
+    <h1 class="native">$title_native</h1>
+    <h2>$title</h2>
+    <p class="teller">$teller</p>
+    <div class="row">
+      <button class="btn big" id="play" type="button">▶ Play the episode</button>
+      <a class="btn wa" href="$share" target="_blank" rel="noopener">Share on WhatsApp</a>
+    </div>
+    <audio id="player" controls preload="none" data-playlist="$playlist"></audio>
+    <div class="pages">
+      <section><h3>In their words</h3><p class="native">$story_native</p></section>
+      <section><h3>In English</h3><p>$story_en</p></section>
+    </div>
+    <section class="words">
+      <h3>Words to learn with Paati</h3>
+      <table><thead><tr><th>Word</th><th>Say it</th><th>Means</th></tr></thead><tbody>$words</tbody></table>
+    </section>
+    <p class="credit">Host voices: Gemini TTS (AI, watermarked with SynthID). Story voice: the elder's own, shared with consent. Illustration: Gemini image model.</p>
+  </main>
+  <script>
+    // Intro (AI host), the elder's real voice, outro: played back to back.
+    const player = document.getElementById("player");
+    const list = JSON.parse(player.dataset.playlist || "[]");
+    let i = 0;
+    const playAt = (n) => { if (n < list.length) { i = n; player.src = list[n]; player.play(); } };
+    player.addEventListener("ended", () => playAt(i + 1));
+    document.getElementById("play").onclick = () => list.length ? playAt(0) : alert("The episode audio is still being made.");
+  </script>
+</body>
+</html>

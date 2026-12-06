@@ -1,18 +1,27 @@
 """Talkeep voice gateway: browser <-> WebSocket <-> Gemini Live API, with tool calls executed server-side.
 
-Browser sends: binary frames = 16 kHz mono PCM16 mic audio; JSON {"type": "text", "text": ...} for typed input.
+Browser sends: binary frames = 16 kHz mono PCM16 mic audio; JSON {"type": "text", "text": ...} for typed input;
+               JSON {"type": "image", "data": <base64 JPEG>} when the elder taps "Show Thinnai".
 Server sends:  binary frames = 24 kHz mono PCM16 agent audio; JSON events: ready, transcript, interrupted,
-               turn_complete, tool, error.
+               turn_complete, tool, usage, error.
+Pages:         / elder screen · /family family view · /story/<id> shareable Oor Radio episode + picture book.
 """
 
 import asyncio
+import base64
+import html
 import json
 import logging
+import re
 import time
+from array import array
+from collections import deque
 from pathlib import Path
+from string import Template
+from urllib.parse import quote
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from google.genai import types
 
@@ -22,6 +31,11 @@ from agent import LIVE_MODEL, client, live_config, usage_cost
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("talkeep")
 STATIC = Path(__file__).parent / "static"
+MAX_IMAGE_BYTES = 1_500_000  # the browser sends one resized JPEG, well under this
+MEDIA_NAME = re.compile(r"^[a-z]+-[a-z0-9-]+\.(png|wav)$")
+SHOW_PROMPT = ("(The elder is showing you this photo through the camera. Call read_document with the kind of thing it is, "
+               "then tell them in their language, in two short sentences, what it says.)")
+STORY_PAGE = Template((STATIC / "story.html").read_text(encoding="utf-8"))
 
 app = FastAPI(title="Talkeep")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -53,16 +67,72 @@ def healthz():
     return {"ok": True, "model": LIVE_MODEL}
 
 
+@app.get("/media/{name}")
+def media(name: str):
+    path = tools.MEDIA_DIR / name
+    if not MEDIA_NAME.match(name) or not path.is_file():  # only files we generated; no path tricks
+        raise HTTPException(404)
+    return FileResponse(path)
+
+
+@app.get("/story/{story_id}", response_class=HTMLResponse)
+def story_page(story_id: str, request: Request):
+    """Server-rendered so WhatsApp link previews get the Open Graph title and illustration."""
+    s = tools.story(story_id)
+    if not s:
+        raise HTTPException(404)
+    host = request.headers.get("host", "")
+    base = f"{'http' if host.startswith(('localhost', '127.')) else 'https'}://{host}"
+    book = s["book"] or {}
+    e = html.escape
+    words = "".join(f"<tr><td lang='ta'>{e(w.get('native', ''))}</td><td>{e(w.get('roman', ''))}</td><td>{e(w.get('meaning', ''))}</td></tr>"
+                    for w in book.get("words", []))
+    title = book.get("title_en") or s["title_en"] or s["title"]
+    url = f"{base}/story/{story_id}"
+    return STORY_PAGE.substitute(
+        title=e(title), title_native=e(book.get("title_native") or s["title"]),
+        teller=e(f"{s['teller']}, {s['teller_age']} · {s['oor']}"),
+        description=e(f"Told by {s['teller']} of {s['oor']}, in their own voice. Oor Radio on Talkeep."),
+        og_image=e(f"{base}/media/{s['image']}" if s.get("image") else f"{base}/static/og-default.png"),
+        image=(f"<img class='art' src='/media/{e(s['image'])}' alt='Watercolour illustration of the story'>" if s.get("image") else ""),
+        story_native=e(book.get("story_native") or s["transcript"]),
+        story_en=e(book.get("story_en") or s.get("summary") or ""),
+        words=words or "<tr><td colspan='3'>Words to learn appear when the page is ready.</td></tr>",
+        playlist=e(json.dumps([f"/media/{a}" for a in s["audio"]])),
+        pending="" if book else "<p class='pending'>Thinnai is still making this page. Refresh in a minute.</p>",
+        share=e(f"https://wa.me/?text={quote(title + ' — ' + url)}"),
+        url=e(url),
+    )
+
+
+class VoiceRecorder:
+    """The elder's last few minutes of speech (16 kHz PCM16, memory only), so a saved story keeps their real voice."""
+    VOICED_RMS = 600  # int16 level; echo-cancelled silence and the agent's voice stay below this
+
+    def __init__(self, seconds: int = 180):
+        self.chunks = deque(maxlen=int(seconds / 0.04))  # browser sends 40 ms chunks
+
+    def add(self, pcm: bytes) -> None:
+        a = array("h", pcm[: len(pcm) - len(pcm) % 2])
+        if a and (sum(x * x for x in a) / len(a)) ** 0.5 > self.VOICED_RMS:
+            self.chunks.append(pcm)
+
+    def clip(self, max_seconds: int = 90) -> bytes:
+        return b"".join(list(self.chunks)[-int(max_seconds / 0.04):])
+
+
 @app.websocket("/ws")
 async def voice(ws: WebSocket):
     await ws.accept()
     session_id, started = tools.session_start(), time.monotonic()
+    recorder = VoiceRecorder()
+    tools.LIVE["voice_clip"] = recorder.clip
     try:
         async with client().aio.live.connect(model=LIVE_MODEL, config=live_config(tools.elder())) as session:
             await ws.send_json({"type": "ready", "model": LIVE_MODEL})
             # The agent opens, like a neighbour calling out from the verandah.
             await session.send_realtime_input(text="(The elder just tapped the talk button. Greet them warmly by name in their language, in one short sentence, and ask how they are.)")
-            tasks = [asyncio.create_task(browser_to_gemini(ws, session)),
+            tasks = [asyncio.create_task(browser_to_gemini(ws, session, recorder)),
                      asyncio.create_task(gemini_to_browser(ws, session))]
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for t in pending:
@@ -80,19 +150,30 @@ async def voice(ws: WebSocket):
             pass  # browser already gone
     finally:
         tools.session_end(session_id, int(time.monotonic() - started))
+        tools.LIVE.update(last_image=None, voice_clip=None)  # nothing from the session outlives it
 
 
-async def browser_to_gemini(ws: WebSocket, session) -> None:
+async def browser_to_gemini(ws: WebSocket, session, recorder: VoiceRecorder) -> None:
     while True:
         msg = await ws.receive()
         if msg["type"] == "websocket.disconnect":
             raise WebSocketDisconnect()
         if msg.get("bytes"):
+            recorder.add(msg["bytes"])
             await session.send_realtime_input(audio=types.Blob(data=msg["bytes"], mime_type="audio/pcm;rate=16000"))
         elif msg.get("text"):
             data = json.loads(msg["text"])
             if data.get("type") == "text" and data.get("text", "").strip():
                 await session.send_realtime_input(text=data["text"].strip())
+            elif data.get("type") == "image":  # "Show Thinnai": one camera photo into the live session
+                try:
+                    jpeg = base64.b64decode(data.get("data", ""), validate=True)
+                except ValueError:  # malformed upload: drop it, keep the voice session alive
+                    continue
+                if 0 < len(jpeg) <= MAX_IMAGE_BYTES:
+                    tools.LIVE["last_image"] = jpeg  # read_document sends the same photo to Gemini Flash
+                    await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
+                    await session.send_realtime_input(text=SHOW_PROMPT)
 
 
 async def gemini_to_browser(ws: WebSocket, session) -> None:

@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 @pytest.fixture()
 def tools(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path / "media"))
     import tools as t
     importlib.reload(t)
     t.init_db(reset=True)
@@ -34,7 +35,7 @@ def run(coro):
 def test_declarations_match_backend(tools):
     from agent import TOOL_DECLARATIONS
     assert sorted(d.name for d in TOOL_DECLARATIONS) == sorted(tools.TOOLS)
-    assert len(tools.TOOLS) == 11
+    assert len(tools.TOOLS) == 14
 
 
 def test_rooms_rank_hometown_first_and_join_counts(tools):
@@ -91,6 +92,122 @@ def test_bad_tool_calls_return_errors_not_exceptions(tools):
     assert "error" in run(tools.run_tool("join_room", {"room_id": "nope"}))
     assert "error" in run(tools.run_tool("schedule_call", {"when_iso": "x"}))  # missing buddy_id
     assert "error" in run(tools.run_tool("fly_to_moon", {}))
+
+
+def test_kavach_circuit_breaker_is_instant_and_alerts_family(tools, monkeypatch):
+    import agent
+
+    async def must_not_call(*a, **k):
+        raise AssertionError("circuit breaker must not wait for a web call")
+
+    monkeypatch.setattr(agent, "_structured", must_not_call)
+    r = run(tools.run_tool("check_scam", {
+        "message_text": "Customs officer on video, says my parcel has drugs, stay on the call, tell no one",
+        "channel": "video_call", "asks": ["stay_on_call", "money_transfer"], "claimed_entity": "customs"}))
+    assert r["verdict"] == "SCAM" and r["family_alerted"] == "Arun" and "circuit breaker" in r["checked_with"]
+    assert "video call" in r["say_to_elder"]
+    fam = tools.family()
+    assert fam["scams_stopped"] == 1
+    assert "drugs" not in fam["scam_checks"][0]["message"]  # DPDP: category and channel only, not the message
+    assert any(a["kind"] == "family_alert" for a in fam["alerts"])
+
+
+def test_kavach_uses_grounded_gemini_then_falls_back_to_rule_book(tools, monkeypatch):
+    import agent
+
+    async def grounded(contents, schema, grounded=False, temperature=0.3):
+        assert grounded and schema is agent.SCAM_SCHEMA
+        return ({"verdict": "SUSPICIOUS", "category": agent.CATEGORIES[0], "red_flags": ["urgent bill"],
+                 "say_to_elder": "Paati, wait.", "next_steps": ["Call the board"], "source_urls": []},
+                [{"title": "PIB Fact Check", "url": "https://pib.gov.in"}])
+
+    monkeypatch.setattr(agent, "_structured", grounded)
+    r = run(tools.run_tool("check_scam", {"message_text": "Electricity will be cut tonight, call this number", "channel": "sms"}))
+    assert r["checked_with"] == "Gemini Flash + Google Search" and r["sources"][0]["url"].startswith("https://")
+
+    async def offline(*a, **k):
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr(agent, "_structured", offline)
+    r = run(tools.run_tool("check_scam", {"message_text": "Electricity will be cut tonight, call this number", "channel": "sms"}))
+    assert r["verdict"] == "SUSPICIOUS" and r["checked_with"] == "offline rule book"
+    assert r["category"].startswith("KYC / payment")
+
+
+def test_read_document_needs_a_photo_and_stores_facts_not_photo(tools, monkeypatch):
+    import agent
+    assert "error" in run(tools.run_tool("read_document", {"kind": "medicine"}))
+
+    async def read(kind, jpeg, language):
+        assert jpeg == b"jpeg-bytes" and language == "Tamil"
+        return {"legible": True, "summary_for_elder": "Idhu BP maathirai.", "medicine_names": ["Amlodipine"],
+                "strength": "5 mg", "expiry": "08/2027", "asks_for_money_or_otp": False}
+
+    monkeypatch.setattr(agent, "read_document", read)
+    tools.LIVE["last_image"] = b"jpeg-bytes"
+    r = run(tools.run_tool("read_document", {"kind": "medicine"}))
+    assert r["medicine_names"] == ["Amlodipine"] and "Never suggest a dose" in r["next"]
+    assert tools.family()["documents"][0]["kind"] == "medicine"
+    tools.LIVE["last_image"] = None
+
+
+def test_whats_today_is_cached_per_town_per_day(tools, monkeypatch):
+    import agent
+    calls = []
+
+    async def lookup(oor, language):
+        calls.append(oor)
+        return {"today": "x", "festivals": ["Karthigai Deepam"], "tithi": "Pournami", "nakshatra": "Krittika",
+                "rahu_kalam": "4:30-6:00 PM", "note": "Happy Deepam", "sources": []}
+
+    monkeypatch.setattr(agent, "whats_today", lookup)
+    run(tools.run_tool("whats_today", {}))
+    r = run(tools.run_tool("whats_today", {"oor": "Madurai"}))
+    assert r["festivals"] == ["Karthigai Deepam"] and calls == ["Madurai"]
+
+
+def test_saved_story_becomes_episode_and_shareable_page(tools, monkeypatch):
+    import agent
+    from fastapi.testclient import TestClient
+    import server
+
+    async def make_book(title, story_text, language, teller, oor):
+        return ({"title_native": "சித்திரை திருவிழா", "title_en": "The Chithirai festival", "story_native": "Appa...",
+                 "story_en": "Father lifted me...", "words": [{"native": "வீடு", "roman": "veedu", "meaning": "house"}],
+                 "image_prompt": "festival", "intro_script": "Thinnai: Vanakkam!", "outro_script": "Narrator: Nandri!"},
+                b"\x89PNG fake")
+
+    async def speak(script):
+        return b"\x00\x00" * 2400, 24000
+
+    monkeypatch.setattr(agent, "make_book", make_book)
+    monkeypatch.setattr(agent, "speak", speak)
+    tools.LIVE["voice_clip"] = lambda: b"\x10\x10" * 1600
+
+    async def go():
+        r = await tools.run_tool("save_story", {"title": "Chithirai", "story_text": "Appa thol mela...",
+                                                "language": "Tamil", "consent_public": True})
+        await asyncio.gather(*tools._BACKGROUND)
+        return r
+
+    r = run(go())
+    s = tools.story(r["storybook"].rsplit("/", 1)[1])
+    assert s["book"]["words"][0]["roman"] == "veedu" and len(s["audio"]) == 3  # intro, real voice, outro
+    c = TestClient(server.app)
+    page = c.get(r["storybook"]).text
+    assert 'property="og:image"' in page and "The Chithirai festival" in page and "veedu" in page
+    assert c.get(f"/media/{s['image']}").status_code == 200
+    assert c.get("/media/..%2Ftools.py").status_code == 404 and c.get("/story/nope").status_code == 404
+    tools.LIVE["voice_clip"] = None
+
+
+def test_voice_recorder_keeps_only_speech():
+    import server
+    from array import array
+    rec = server.VoiceRecorder()
+    rec.add(array("h", [0] * 640).tobytes())          # silence
+    rec.add(array("h", [3000, -3000] * 320).tobytes())  # speech
+    assert len(rec.clip()) == 1280
 
 
 def test_usage_cost_prices_each_modality():
