@@ -52,10 +52,9 @@ a { color: var(--navy-2); }
 .radiobar { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 12px 14px; border-radius: 14px;
   background: var(--orange-soft); border: 1px solid #f6d39a; font-size: 18px; }
 .radiobar .sub { display: block; color: var(--muted); font-size: 15px; }
-.radiobar .dot { flex: none; width: 14px; height: 14px; border-radius: 50%; background: #8e1f2a; animation: blink 1.4s ease-in-out infinite; }
+.radiobar .dot { flex: none; width: 14px; height: 14px; border-radius: 50%; background: #8e1f2a; }
 .radiobar.tuning .dot { background: var(--muted); }
-@keyframes blink { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .radiobar .dot, .card.enter { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .card.enter { animation: none; } }
 .cards { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; font-size: 17px; }
 .card b { display: block; font-size: 18px; }
