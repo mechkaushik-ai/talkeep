@@ -227,7 +227,7 @@ def test_http_api(tools):
     import server
     importlib.reload(server)
     c = TestClient(server.app)
-    assert c.get("/healthz").json()["ok"]
+    assert c.get("/health").json()["ok"]
     assert c.get("/api/home").json()["elder"]["oor"] == "Madurai"
     assert "minutes_with_talkeep" in c.get("/api/family").json()
     assert "Talkeep" in c.get("/").text and "Family view" in c.get("/family").text

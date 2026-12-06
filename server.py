@@ -62,8 +62,8 @@ def api_family():
     return tools.family()
 
 
-@app.get("/healthz")
-def healthz():
+@app.get("/health")  # not /healthz: Cloud Run reserves paths ending in z
+def health():
     return {"ok": True, "model": LIVE_MODEL}
 
 

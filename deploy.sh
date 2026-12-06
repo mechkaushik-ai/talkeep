@@ -43,4 +43,4 @@ URL="$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region 
 echo
 echo "Live at:      $URL"
 echo "Family view:  $URL/family"
-echo "Health check: $(curl -s "$URL/healthz")"
+echo "Health check: $(curl -s "$URL/health")"
