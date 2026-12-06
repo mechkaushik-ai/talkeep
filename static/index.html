@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1f2a5a">
   <title>Talkeep · a voice verandah for elders</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;800&family=Noto+Sans+Tamil:wght@400;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;800&family=Noto+Sans+Tamil:wght@400;700;800&family=Noto+Sans+Kannada:wght@400;700;800&family=Noto+Sans+Devanagari:wght@400;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -15,26 +16,53 @@
   </header>
 
   <main class="layout">
-    <!-- 1 · Elder home: one button, large type, everything by voice -->
+    <!-- 1 · Elder home: one big button, large type, everything by voice -->
     <section class="phone" aria-label="Elder home">
-      <div class="greet" id="greet">வணக்கம்</div>
-      <div class="when" id="when"></div>
-      <button class="talk" id="talk" aria-live="polite">
-        <span><span class="big" id="talkBig">பேசலாமா?</span><span class="small" id="talkSmall">Tap &amp; talk</span></span>
+      <div class="topline">
+        <div>
+          <div class="greet" id="greet"></div>
+          <div class="when" id="when"></div>
+        </div>
+        <button class="chip" id="langChip" type="button" aria-label="Change language">🌐</button>
+      </div>
+
+      <button class="talk" id="talk" type="button" aria-live="polite">
+        <span><span class="big" id="talkBig"></span><span class="small" id="talkSmall"></span></span>
       </button>
-      <div class="hint" id="hint">Tamil, Tanglish, Hindi, Hinglish… just speak</div>
-      <label class="show" id="showBtn">📷 காட்டு · Show Thinnai
-        <input type="file" id="showFile" accept="image/*" capture="environment" hidden>
-      </label>
+      <div class="hint" id="hint"></div>
+
+      <div class="tiles">
+        <label class="tile-btn" id="showBtn">
+          <span class="ico" aria-hidden="true">📷</span><span id="showLabel"></span>
+          <input type="file" id="showFile" accept="image/*" capture="environment" hidden>
+        </label>
+        <button class="tile-btn" id="radioBtn" type="button">
+          <span class="ico" aria-hidden="true" id="radioIco">📻</span><span id="radioLabel"></span>
+        </button>
+      </div>
+      <div class="radiobar" id="radioBar" hidden>
+        <span class="dot" aria-hidden="true"></span>
+        <span><b id="radioName"></b><span class="sub" id="radioState"></span></span>
+      </div>
+
       <div class="cards" id="cards"></div>
+
+      <!-- First screen: the elder picks a language before anything else -->
+      <div class="langpick" id="langPick" hidden>
+        <h2>மொழி · ಭಾಷೆ · भाषा · Language</h2>
+        <button type="button" data-lang="ta" lang="ta"><span class="native">தமிழ்</span><span class="en">Tamil</span></button>
+        <button type="button" data-lang="kn" lang="kn"><span class="native">ಕನ್ನಡ</span><span class="en">Kannada</span></button>
+        <button type="button" data-lang="hi" lang="hi"><span class="native">हिन्दी</span><span class="en">Hindi</span></button>
+        <button type="button" data-lang="en" lang="en"><span class="native">English</span><span class="en">English</span></button>
+      </div>
     </section>
 
-    <!-- Under the hood: what the judges need to see -->
-    <section class="hood" aria-label="Under the hood">
-      <div class="row" style="justify-content: space-between">
+    <!-- Under the hood: what the judges need to see (folded away on a phone) -->
+    <details class="hood" id="hood" aria-label="Under the hood">
+      <summary>
         <h2>Under the hood</h2>
         <a class="btn" href="/family" target="_blank">Family view ↗</a>
-      </div>
+      </summary>
       <div class="row">
         <span class="badge" id="status">Status: <strong>idle</strong></span>
         <span class="badge" id="latency" title="Elder stops speaking → first agent audio, measured in the browser">Voice-to-voice: <strong>–</strong></span>
@@ -47,12 +75,12 @@
         <div class="box" id="actions"><h3>Action log · tools → backend</h3></div>
       </div>
       <form class="typed" id="typed">
-        <input id="typedText" placeholder="Type instead (testing only), e.g. Madurai pathi yaaravadhu pesuraangala?" autocomplete="off">
+        <input id="typedText" placeholder="Type instead (testing only), e.g. Vividh Bharati podu" autocomplete="off">
         <button type="submit">Send</button>
       </form>
-    </section>
+    </details>
   </main>
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

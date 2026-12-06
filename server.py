@@ -5,6 +5,7 @@ Browser sends: binary frames = 16 kHz mono PCM16 mic audio; JSON {"type": "text"
 Server sends:  binary frames = 24 kHz mono PCM16 agent audio; JSON events: ready, transcript, interrupted,
                turn_complete, tool, usage, error.
 Pages:         / elder screen · /family family view · /story/<id> shareable Oor Radio episode + picture book.
+Radio:         /radio/<station>/<file> relays a live All India Radio HLS stream from its CDN (fixed list, no open proxy).
 """
 
 import asyncio
@@ -14,14 +15,16 @@ import json
 import logging
 import re
 import time
+import urllib.error
+import urllib.request
 from array import array
 from collections import deque
 from pathlib import Path
 from string import Template
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from google.genai import types
 
@@ -33,6 +36,8 @@ log = logging.getLogger("talkeep")
 STATIC = Path(__file__).parent / "static"
 MAX_IMAGE_BYTES = 1_500_000  # the browser sends one resized JPEG, well under this
 MEDIA_NAME = re.compile(r"^[a-z]+-[a-z0-9-]+\.(png|wav)$")
+RADIO_FILE = re.compile(r"^[A-Za-z0-9_-]+\.(m3u8|ts|aac)$")  # playlists and segments sit next to each other
+
 SHOW_PROMPT = ("(The elder is showing you this photo through the camera. Call read_document with the kind of thing it is, "
                "then tell them in their language, in two short sentences, what it says.)")
 STORY_PAGE = Template((STATIC / "story.html").read_text(encoding="utf-8"))
@@ -55,6 +60,39 @@ def family_page():
 @app.get("/api/home")
 def api_home():
     return tools.home()
+
+
+@app.post("/api/language")
+def api_language(lang: str = Body(..., embed=True)):
+    if lang not in tools.LANGS:
+        raise HTTPException(400, "lang must be one of " + ", ".join(tools.LANGS))
+    tools.set_language(lang)
+    return tools.home()
+
+
+@app.get("/api/radio")
+def api_radio():
+    return tools.play_radio()  # the elder's own language; the radio button needs no conversation
+
+
+def fetch_radio(url: str) -> tuple[bytes, str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Talkeep radio)"})
+    with urllib.request.urlopen(req, timeout=10) as r:  # follows the WAVES redirect to its CDN
+        return r.read(), r.headers.get("Content-Type", "application/octet-stream")
+
+
+@app.get("/radio/{key}/{name}")
+async def radio(key: str, name: str):
+    base = tools.RADIO_BASE.get(key)
+    if not base or not RADIO_FILE.match(name):
+        raise HTTPException(404)
+    try:
+        body, ctype = await asyncio.to_thread(fetch_radio, base + name)
+    except (urllib.error.URLError, OSError):  # HTTP errors and timeouts: the browser tries the next station
+        raise HTTPException(502, "radio station not answering")
+    live = name.endswith(".m3u8")  # playlists change every few seconds; segments never do
+    return Response(body, media_type=ctype,
+                    headers={"Cache-Control": "no-cache" if live else "public, max-age=60"})
 
 
 @app.get("/api/family")
@@ -124,6 +162,7 @@ class VoiceRecorder:
 @app.websocket("/ws")
 async def voice(ws: WebSocket):
     await ws.accept()
+    tools.set_language(ws.query_params.get("lang", ""))  # the browser sends the language picked on screen one
     session_id, started = tools.session_start(), time.monotonic()
     recorder = VoiceRecorder()
     tools.LIVE["voice_clip"] = recorder.clip

@@ -35,7 +35,7 @@ def run(coro):
 def test_declarations_match_backend(tools):
     from agent import TOOL_DECLARATIONS
     assert sorted(d.name for d in TOOL_DECLARATIONS) == sorted(tools.TOOLS)
-    assert len(tools.TOOLS) == 14
+    assert len(tools.TOOLS) == 15
 
 
 def test_rooms_rank_hometown_first_and_join_counts(tools):
@@ -231,3 +231,44 @@ def test_http_api(tools):
     assert c.get("/api/home").json()["elder"]["oor"] == "Madurai"
     assert "minutes_with_talkeep" in c.get("/api/family").json()
     assert "Talkeep" in c.get("/").text and "Family view" in c.get("/family").text
+
+
+def test_language_pick_drives_every_gemini_call(tools):
+    assert tools.set_language("kn")["language"] == "Kannada" and tools.elder()["honorific"] == "Ajji"
+    assert tools.set_language("xx")["language"] == "Kannada"  # unknown codes change nothing
+    from agent import SAY, system_prompt
+    assert "Kannada" in SAY and "Preferred language: Kannada" in system_prompt(tools.elder())
+
+
+def test_radio_picks_air_station_in_elder_language_with_backup(tools):
+    r = run(tools.run_tool("play_radio", {}))
+    assert r["language"] == "Tamil" and r["playing"] == "Vividh Bharathi Chennai" and len(r["stations"]) == 2
+    assert r["stations"][0]["stream"] == "/radio/tamil0/playlist.m3u8"
+    assert run(tools.run_tool("play_radio", {"language": "kannada"}))["language"] == "Kannada"
+    tools.set_language("en")
+    assert tools.play_radio()["language"] == "Hindi"  # English speakers get Vividh Bharati
+    assert all(k in tools.RADIO_BASE for k in ("tamil1", "kannada0", "hindi1"))
+
+
+def test_radio_relay_serves_only_known_stations(tools, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server
+    importlib.reload(server)
+    fetched = []
+    monkeypatch.setattr(server, "fetch_radio", lambda url: fetched.append(url) or (b"#EXTM3U", "application/vnd.apple.mpegurl"))
+    c = TestClient(server.app)
+    r = c.get("/radio/tamil0/playlist.m3u8")
+    assert r.status_code == 200 and r.text == "#EXTM3U" and r.headers["cache-control"] == "no-cache"
+    assert fetched == ["https://air.pc.cdn.bitgravity.com/air/live/pbaudio024/playlist.m3u8"]
+    assert c.get("/radio/tamil0/media_53334.ts").headers["cache-control"].startswith("public")
+    assert c.get("/radio/evil/playlist.m3u8").status_code == 404
+    assert c.get("/radio/tamil0/..%2Fsecret.m3u8").status_code == 404
+    assert c.get("/radio/tamil0/index.html").status_code == 404
+
+    def down(url):
+        raise OSError("timed out")
+    monkeypatch.setattr(server, "fetch_radio", down)
+    assert c.get("/radio/tamil0/playlist.m3u8").status_code == 502
+    assert c.post("/api/language", json={"lang": "hi"}).json()["elder"]["language"] == "Hindi"
+    assert c.post("/api/language", json={"lang": "fr"}).status_code == 400
+    assert c.get("/api/radio").json()["language"] == "Hindi"

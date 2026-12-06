@@ -133,6 +133,17 @@ def elder() -> dict:
         return dict(con.execute("SELECT * FROM elders WHERE id=?", (ELDER_ID,)).fetchone())
 
 
+LANGS = {"ta": ("Tamil", "Paati"), "kn": ("Kannada", "Ajji"), "hi": ("Hindi", "Dadi ji"), "en": ("English", "")}
+
+
+def set_language(code: str) -> dict:
+    """The elder's pick on the language screen. Every Gemini call reads the language from the elder row."""
+    if code in LANGS:
+        with connect() as con:
+            con.execute("UPDATE elders SET language=?, honorific=? WHERE id=?", (*LANGS[code], ELDER_ID))
+    return elder()
+
+
 def _like(value: str) -> str:
     """LIKE pattern for ranking; an empty filter matches nothing so it never boosts a row."""
     value = (value or "").strip()
@@ -297,16 +308,16 @@ async def read_document(kind: str) -> dict:
     return facts
 
 
-_TODAY: dict = {}  # (date, oor) -> answer; one grounded lookup per town per day
+_TODAY: dict = {}  # (date, oor, language) -> answer; one grounded lookup per town per day
 
 
 async def whats_today(oor: str = "") -> dict:
     from agent import whats_today as lookup
 
     e = elder()
-    key = (datetime.now(IST).date().isoformat(), oor or e["oor"])
+    key = (datetime.now(IST).date().isoformat(), oor or e["oor"], e["language"])
     if key not in _TODAY:
-        answer = await lookup(key[1], e["language"])
+        answer = await lookup(key[1], key[2])
         if answer.get("note") == "not found":
             return answer  # do not cache a failure
         _TODAY[key] = answer
@@ -381,10 +392,35 @@ def escalate_helpline(reason: str, severity: str, summary: str = "") -> dict:
             "say": "Tell the elder calmly that help is being arranged, keep them talking, do not give medical advice."}
 
 
+# Free live All India Radio (Prasar Bharati) HLS streams, two per language, all answering on 6 Dec 2026.
+# The browser plays them through /radio/<key>/<file> on our own server, so no CORS settings are needed on the CDN.
+RADIO = {
+    "Tamil": [("Vividh Bharathi Chennai", "https://air.pc.cdn.bitgravity.com/air/live/pbaudio024/", "playlist.m3u8"),
+              ("Akashvani Kodaikanal", "https://radio.wavespb.com/live/eef8fc0421c2cc48/", "eef8fc0421c2cc48.m3u8")],
+    "Kannada": [("Vividh Bharati Kannada", "https://airhlspush.pc.cdn.bitgravity.com/httppush/hlspbaudio026/", "hlspbaudio026_Auto.m3u8"),
+                ("Akashvani Karnataka", "https://airhlspush.pc.cdn.bitgravity.com/httppush/hlspbaudio030/", "hlspbaudio030_Auto.m3u8")],
+    "Hindi": [("Vividh Bharati", "https://air.pc.cdn.bitgravity.com/air/live/pbaudio001/", "playlist.m3u8"),
+              ("AIR FM Gold", "https://airhlspush.pc.cdn.bitgravity.com/httppush/hlspbaudio005/", "hlspbaudio005_Auto.m3u8")],
+}
+RADIO_BASE = {f"{lang.lower()}{i}": base for lang, stations in RADIO.items() for i, (_, base, _) in enumerate(stations)}
+
+
+def play_radio(language: str = "") -> dict:
+    """Pick the live AIR station; the browser starts it as soon as Thinnai finishes its sentence."""
+    home_lang = elder()["language"]
+    lang = next((k for k in RADIO if k.lower() == language.strip().lower()), home_lang if home_lang in RADIO else "Hindi")
+    stations = [{"name": name, "stream": f"/radio/{lang.lower()}{i}/{entry}"}
+                for i, (name, _, entry) in enumerate(RADIO[lang])]
+    return {"playing": stations[0]["name"], "language": lang, "network": "All India Radio (Akashvani)",
+            "stations": stations,
+            "say": "Tell them in one short sentence which station is starting. The talk pauses while it plays; "
+                   "they tap the big button to talk again."}
+
+
 TOOLS = {f.__name__: f for f in [
     find_thinnai_rooms, join_room, find_stories, play_story, save_story, match_buddy,
     schedule_call, set_reminder, log_wellbeing, notify_family, escalate_helpline,
-    check_scam, read_document, whats_today,
+    check_scam, read_document, whats_today, play_radio,
 ]}
 
 
