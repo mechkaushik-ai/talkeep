@@ -39,10 +39,13 @@
       document.getElementById("sub").textContent = `${e.age} · ${e.oor} · for ${e.family_name} (${e.family_city})`;
       const first = f.moods[0]?.mood, last = f.moods[f.moods.length - 1]?.mood;
       const published = f.stories.filter((s) => s.public).length;
-      const urgent = f.alerts.find((a) => a.kind !== "family_nudge");
+      const urgent = f.alerts.find((a) => !["family_nudge", "family_call"].includes(a.kind));
+      const call = f.family_calls[0];
       const nudge = f.alerts.find((a) => a.kind === "family_nudge");
       document.getElementById("grid").innerHTML = `
         ${urgent ? `<div class="tile urgent"><h3>Urgent</h3><b>${esc(urgent.message)}</b><div>${esc(urgent.recipient)} · ${when(urgent.created_at)}</div></div>` : ""}
+        ${call ? `<div class="tile nudge"><h3>${esc(e.name)} wants a video call</h3><b>${when(call.when_iso)}</b>
+          <div><a href="${esc(call.calendar_link)}" target="_blank" rel="noopener">Add to Google Calendar (with Meet) ↗</a></div></div>` : ""}
         ${nudge ? `<div class="tile nudge"><h3>Gentle nudge</h3><b>${esc(nudge.message)}</b><div>${when(nudge.created_at)}</div></div>` : ""}
         <div class="tile"><h3>Mood</h3><div class="num">${first ?? "–"} → ${last ?? "–"}</div>${spark(f.moods)}<div class="tagline">${esc(f.moods[f.moods.length - 1]?.note || "")}</div></div>
         <div class="tile"><h3>Time not alone</h3><div class="num">${f.minutes_with_talkeep} min</div><div>${f.rooms_joined} live room${f.rooms_joined === 1 ? "" : "s"} joined</div></div>
@@ -56,6 +59,17 @@
           ${list(f.calls, (c) => `<li>${esc(c.buddy_name)} · ${when(c.when_iso)}</li>`, "None booked")}</div>
         <div class="tile"><h3>Reminders</h3>
           ${list(f.reminders, (r) => `<li>${esc(r.text)} · ${when(r.when_iso)}${r.repeat !== "none" ? " · " + esc(r.repeat) : ""}</li>`, "None set")}</div>
+        <div class="tile"><h3>Paati's Kitchen & Remedy Book</h3><div class="num">${f.recipes.length}</div>
+          ${list(f.recipes, (r) => `<li>${r.kind === "home_remedy" ? "🌿" : "🍲"} ${esc(r.name)}${r.memory ? " · " + esc(r.memory) : ""}</li>`, "No recipes yet. Ask about her rasam.")}
+          ${f.recipes.some((r) => r.kind === "home_remedy") ? `<div class="tagline">Remedies are family tradition, not medical advice.</div>` : ""}</div>
+        <div class="tile"><h3>Kudumbam · family tree</h3><div class="num">${f.kin.length}</div>
+          <div class="kin">${f.kin.map((k) => `<span title="${esc(k.detail)}">${esc(k.name)} · ${esc(k.relation)}</span>`).join("")}</div></div>
+        <div class="tile"><h3>Words for the grandchildren</h3>
+          ${list(f.words, (w) => `<li><b>${esc(w.native)}</b> ${esc(w.roman)} · ${esc(w.meaning)}</li>`, "Words appear with each storybook page")}</div>
+        <div class="tile"><h3>Oor story map</h3>
+          ${list(f.oor_map, (o) => `<li><a href="${esc(o.map)}" target="_blank" rel="noopener">📍 ${esc(o.oor)}</a> · ${o.stories} stor${o.stories === 1 ? "y" : "ies"}</li>`, "No stories yet")}</div>
+        <div class="tile"><h3>Brain games this week</h3>
+          ${list(f.games, (g) => `<li>${esc(g.game.replace(/_/g, " "))} · ${g.points} pts · ${g.rounds} rounds</li>`, "No games yet")}</div>
         <div class="tile"><h3>Agent actions (audit)</h3>
           ${list(f.events, (ev) => `<li><code>${esc(ev.tool)}</code> · ${when(ev.ts)}</li>`, "No actions yet")}</div>`;
     }

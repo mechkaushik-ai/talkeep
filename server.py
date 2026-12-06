@@ -4,7 +4,8 @@ Browser sends: binary frames = 16 kHz mono PCM16 mic audio; JSON {"type": "text"
                JSON {"type": "image", "data": <base64 JPEG>} when the elder taps "Show Thinnai".
 Server sends:  binary frames = 24 kHz mono PCM16 agent audio; JSON events: ready, transcript, interrupted,
                turn_complete, tool, usage, error.
-Pages:         / elder screen · /family family view · /story/<id> shareable Oor Radio episode + picture book.
+Pages:         / elder screen · /family family view · /story/<id> shareable Oor Radio episode + picture book
+               · /ops NGO insights (aggregate numbers + a Gemini insights agent).
 Radio:         /radio/<station>/<file> relays a live All India Radio HLS stream from its CDN (fixed list, no open proxy).
 """
 
@@ -29,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from google.genai import types
 
 import tools
-from agent import LIVE_MODEL, client, live_config, usage_cost
+from agent import LIVE_MODEL, client, insights, live_config, usage_cost
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("talkeep")
@@ -55,6 +56,25 @@ def index():
 @app.get("/family")
 def family_page():
     return FileResponse(STATIC / "family.html")
+
+
+@app.get("/ops")
+def ops_page():
+    return FileResponse(STATIC / "ops.html")
+
+
+@app.get("/api/ops")
+def api_ops():
+    return tools.ops_stats()
+
+
+@app.post("/api/ops/ask")
+async def api_ops_ask(question: str = Body(..., embed=True, min_length=3, max_length=300)):
+    try:
+        return {"answer": await insights(question, tools.ops_stats())}
+    except Exception as exc:
+        log.exception("insights failed")
+        raise HTTPException(502, f"Insights agent unavailable: {type(exc).__name__}")
 
 
 @app.get("/api/home")

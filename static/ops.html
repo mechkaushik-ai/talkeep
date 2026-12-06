@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Talkeep · NGO insights</title>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">Tal<span>k</span>eep</div>
+    <div class="tagline">NGO insights · aggregate numbers only, no names or messages</div>
+  </header>
+  <main class="fam">
+    <h1>Programme this week</h1>
+    <form class="typed ask" id="ask">
+      <input id="q" placeholder="Ask the insights agent, e.g. Which scams are rising and what should volunteers do?" autocomplete="off" maxlength="300">
+      <button type="submit">Ask Gemini</button>
+    </form>
+    <div class="tile answer" id="answer" hidden></div>
+    <div class="grid" id="grid"></div>
+  </main>
+  <script>
+    const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const rows = (items, fn, empty = "None yet") => items.length ? `<ul>${items.map(fn).join("")}</ul>` : `<div class="tagline">${empty}</div>`;
+
+    async function load() {
+      const s = await (await fetch("/api/ops")).json();
+      const scams = s.scam_checks_by_verdict.reduce((n, r) => n + (r.verdict !== "LIKELY_SAFE" ? r.n : 0), 0);
+      document.getElementById("grid").innerHTML = `
+        <div class="tile"><h3>Elders</h3><div class="num">${s.elders_enrolled}</div>${rows(s.languages, (l) => `<li>${esc(l.language)} · ${l.elders}</li>`)}</div>
+        <div class="tile"><h3>Time not alone</h3><div class="num">${s.minutes_talking} min</div><div>${s.sessions} conversations</div></div>
+        <div class="tile ${s.low_mood_days ? "nudge" : ""}"><h3>Mood</h3><div class="num">${s.average_mood_1_to_5 ?? "–"} / 5</div><div>${s.low_mood_days} low-mood days</div></div>
+        <div class="tile ${scams ? "urgent" : ""}"><h3>Kavach</h3><div class="num">${scams}</div>${rows(s.scam_checks_by_verdict, (r) => `<li>${esc(r.verdict)} · ${r.n}</li>`, "No checks yet")}</div>
+        <div class="tile"><h3>Stories</h3><div class="num">${s.stories.public + s.stories.family_only}</div><div>${s.stories.episodes_ready} episodes ready</div></div>
+        <div class="tile"><h3>Kitchen & family tree</h3>${rows(s.recipes_and_remedies, (r) => `<li>${esc(r.kind.replace("_", " "))} · ${r.n}</li>`)}<div>${s.family_tree_people} people on family trees</div></div>
+        <div class="tile"><h3>Brain games</h3>${rows(s.game_points_by_game, (g) => `<li>${esc(g.game.replace(/_/g, " "))} · ${g.points} pts in ${g.rounds} rounds</li>`)}</div>
+        <div class="tile"><h3>Alerts</h3>${rows(s.alerts_by_kind, (a) => `<li>${esc(a.kind.replace(/_/g, " "))} · ${a.n}</li>`, "None")}</div>
+        <div class="tile"><h3>Agent tools used</h3>${rows(s.tool_use.slice(0, 8), (t) => `<li><code>${esc(t.tool)}</code> · ${t.calls} · ${t.avg_ms} ms</li>`)}</div>`;
+    }
+
+    document.getElementById("ask").onsubmit = async (e) => {
+      e.preventDefault();
+      const question = document.getElementById("q").value.trim();
+      if (question.length < 3) return;
+      const box = document.getElementById("answer");
+      box.hidden = false;
+      box.textContent = "Thinking…";
+      const r = await fetch("/api/ops/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+      const data = await r.json();
+      box.textContent = r.ok ? data.answer : (data.detail || "The insights agent is not answering right now.");
+    };
+    load();
+    setInterval(load, 8000);
+  </script>
+</body>
+</html>

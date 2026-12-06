@@ -131,6 +131,16 @@ function cardForTool(name, r) {
     case "play_radio":
       queueRadio(r); // starts as soon as Thinnai finishes saying which station it is
       return addCard(`<b>📻 ${esc(r.playing)}</b><span class="sub">${esc(r.network)} · ${esc(r.language)}</span>`, "warm", "radio");
+    case "save_recipe":
+      return addCard(`<b>${r.kind === "home_remedy" ? "🌿" : "🍲"} ${esc(r.name)}</b><span class="sub">Paati's Kitchen · ${r.book_size} saved for ${esc(r.shared_with)}</span>`, "good");
+    case "add_to_family_tree":
+      return addCard(`<b>🌳 ${esc(r.name)} · ${esc(r.relation)}</b><span class="sub">Kudumbam family tree · ${r.family_tree_size} people</span>`, "", "kin");
+    case "game_score":
+      return addCard(`<b>🎲 ${esc(r.game.replace(/_/g, " "))} +${r.points}</b><span class="sub">Today ${r.today_total} points</span>`, "warm", "game");
+    case "schedule_family_call":
+      return addCard(`<b>📹 ${esc(r.with)}</b><span class="sub">Video call · ${esc(fmtWhen(r.when))}</span>`, "good", "famcall");
+    case "paperwork_help":
+      return addCard(`<b>📝 ${esc(r.task)}</b><span class="sub">${(r.steps || []).length} steps · ${esc(r.where)}${r.fee ? " · " + esc(r.fee) : ""}</span>`, "", "paper");
     case "schedule_call":
       return addCard(`<b>☎ ${esc(r.buddy)}</b><span class="sub">Thinnai buddy call · ${esc(fmtWhen(r.when))}</span>`, "", "call");
     case "set_reminder":

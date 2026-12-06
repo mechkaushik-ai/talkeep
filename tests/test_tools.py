@@ -35,7 +35,7 @@ def run(coro):
 def test_declarations_match_backend(tools):
     from agent import TOOL_DECLARATIONS
     assert sorted(d.name for d in TOOL_DECLARATIONS) == sorted(tools.TOOLS)
-    assert len(tools.TOOLS) == 15
+    assert len(tools.TOOLS) == 20
 
 
 def test_rooms_rank_hometown_first_and_join_counts(tools):
@@ -272,3 +272,77 @@ def test_radio_relay_serves_only_known_stations(tools, monkeypatch):
     assert c.post("/api/language", json={"lang": "hi"}).json()["elder"]["language"] == "Hindi"
     assert c.post("/api/language", json={"lang": "fr"}).status_code == 400
     assert c.get("/api/radio").json()["language"] == "Hindi"
+
+
+def test_kitchen_family_tree_games_and_family_call(tools):
+    r = run(tools.run_tool("save_recipe", {"name": "Amma's milagu rasam", "kind": "home_remedy",
+                                           "ingredients": ["pepper", "jeera", "tamarind"], "memory": "for every cold"}))
+    assert r["saved"] and "not as medical advice" in r["note"]
+    assert run(tools.run_tool("add_to_family_tree", {"name": "Raghu", "relation": "brother"}))["family_tree_size"] == 4
+    assert run(tools.run_tool("game_score", {"game": "antakshari", "points": 50}))["points"] == 10  # clamped
+    call = run(tools.run_tool("schedule_family_call", {"when_iso": "2026-12-07T19:00:00+05:30"}))
+    assert call["with"] == "Arun" and "dates=20261207T133000Z%2F20261207T140000Z" in call["calendar_link"]
+    assert "error" in run(tools.run_tool("schedule_family_call", {"when_iso": "tomorrow evening"}))
+    f = tools.family()
+    assert f["recipes"][0]["kind"] == "home_remedy" and {k["name"] for k in f["kin"]} >= {"Arun", "Raghu"}
+    assert f["games"][0]["points"] == 10 and f["family_calls"][0]["calendar_link"].startswith("https://calendar.google.com/")
+    assert f["calls"] == [] and f["oor_map"][0]["map"].startswith("https://www.google.com/maps/search/")
+    assert not any(a["kind"] == "family_call" for a in f["alerts"] if a["severity"] != "info")
+
+
+def test_paperwork_help_grounded_and_offline(tools, monkeypatch):
+    import agent
+
+    async def grounded(contents, schema, grounded=False, temperature=0.3):
+        assert grounded and "OTP" in contents
+        return {"task": "Life certificate", "steps": ["Open Jeevan Pramaan", "Face scan"], "where": "jeevanpramaan.gov.in",
+                "say_to_elder": "Paati, ..."}, [{"title": "Jeevan Pramaan", "url": "https://jeevanpramaan.gov.in"}]
+
+    monkeypatch.setattr(agent, "_structured", grounded)
+    r = run(tools.run_tool("paperwork_help", {"topic": "life certificate"}))
+    assert r["where"] == "jeevanpramaan.gov.in" and r["sources"] and r["checked_with"].startswith("Gemini")
+
+    async def down(*a, **k):
+        raise RuntimeError("no network")
+
+    monkeypatch.setattr(agent, "_structured", down)
+    r = run(tools.run_tool("paperwork_help", {"topic": "life certificate"}))
+    assert r["checked_with"] == "offline advice" and "OTP" in r["scam_warning"]
+
+
+def test_story_search_by_meaning_with_sql_fallback(tools, monkeypatch):
+    import agent
+
+    async def fake_embed(texts):  # "train" query lands on the train story, whatever the SQL order
+        return [[1.0, 0.0] if ("train" in t.lower() or "rail" in t.lower()) else [0.0, 1.0] for t in texts]
+
+    monkeypatch.setattr(agent, "embed", fake_embed)
+    r = run(tools.run_tool("find_stories", {"topic": "rail journey"}))
+    assert "train" in r["stories"][0]["title"].lower() and r["matched_by"].startswith("meaning")
+
+    async def down(texts):
+        raise RuntimeError("model not found")
+
+    monkeypatch.setattr(agent, "embed", down)
+    tools._STORY_VECTORS.clear()
+    assert run(tools.run_tool("find_stories", {"topic": "rail journey"}))["matched_by"] == "hometown and language"
+
+
+def test_ops_insights_use_aggregates_only(tools, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server
+    importlib.reload(server)
+    run(tools.run_tool("game_score", {"game": "ogatu", "points": 2}))
+    stats = tools.ops_stats()
+    assert stats["game_points_by_game"][0]["points"] == 2 and "Kamala" not in str(stats)
+    seen = {}
+
+    async def fake_insights(question, s):
+        seen["q"] = question
+        return "- 2 game points this week"
+
+    monkeypatch.setattr(server, "insights", fake_insights)
+    c = TestClient(server.app)
+    assert c.post("/api/ops/ask", json={"question": "How are games going?"}).json()["answer"].startswith("-")
+    assert c.post("/api/ops/ask", json={"question": "x" * 400}).status_code == 422
+    assert "NGO insights" in c.get("/ops").text and c.get("/api/ops").json()["elders_enrolled"] == 1

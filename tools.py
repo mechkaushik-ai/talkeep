@@ -15,6 +15,7 @@ import sqlite3
 import wave
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
 IST = timezone(timedelta(hours=5, minutes=30))
 DB_PATH = os.environ.get("DB_PATH", "/tmp/talkeep.db")
@@ -50,9 +51,18 @@ CREATE TABLE IF NOT EXISTS room_joins (id INTEGER PRIMARY KEY AUTOINCREMENT, eld
   room_id TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, elder_id INTEGER,
   started_at TEXT, ended_at TEXT, seconds INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS recipes (id INTEGER PRIMARY KEY AUTOINCREMENT, elder_id INTEGER, name TEXT, kind TEXT,
+  ingredients TEXT, method TEXT, memory TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS kin (id INTEGER PRIMARY KEY AUTOINCREMENT, elder_id INTEGER, name TEXT, relation TEXT,
+  detail TEXT, source TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS games (id INTEGER PRIMARY KEY AUTOINCREMENT, elder_id INTEGER, game TEXT, points INTEGER,
+  note TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, tool TEXT,
   args TEXT, result TEXT, ms INTEGER);
 """
+
+KIN = [("Arun", "son", "lives in Toronto"), ("Meera", "granddaughter", "Arun's daughter, 9, learning Tamil"),
+       ("Raghavan", "husband", "late; ran the cloth shop on East Masi Street")]
 
 ROOMS = [
     ("r-madurai", "Madurai Chithirai memories", "Madurai", "Tamil", "festivals", 14, "Meenakshi (host)",
@@ -122,6 +132,8 @@ def init_db(reset: bool = False) -> None:
             [(s[0], s[1], s[1], *s[2:9], s[8][:140], s[6], now_iso()) for s in STORIES],
         )
         con.executemany("INSERT INTO buddies VALUES (?,?,?,?,?,?)", BUDDIES)
+        con.executemany("INSERT INTO kin (elder_id,name,relation,detail,source,created_at) VALUES (1,?,?,?,'family',?)",
+                        [(n, r, d, now_iso()) for n, r, d in KIN])
         # three earlier days so the family view has a trend to show
         for days_ago, mood, note in [(3, 2, "Said the house feels empty"), (2, 2, "Missed Arun"), (1, 3, "Enjoyed temple songs")]:
             ts = (datetime.now(IST) - timedelta(days=days_ago)).isoformat(timespec="seconds")
@@ -175,14 +187,33 @@ def join_room(room_id: str) -> dict:
             "voice_commands": "Say 'naanum pesanum' / 'mujhe bolna hai' to raise a hand, 'niruthu' / 'band karo' to leave."}
 
 
-def find_stories(oor: str = "", topic: str = "", language: str = "") -> dict:
+_STORY_VECTORS: dict = {}  # story id -> embedding; stories never change once saved
+
+
+async def find_stories(oor: str = "", topic: str = "", language: str = "") -> dict:
+    """Best match by oor and language; with a topic, ranked by meaning across the whole archive (gemini-embedding-2)."""
+    cols = "id,title,teller,teller_age,oor,language,year,plays"
     with connect() as con:
-        rows = con.execute(
-            "SELECT id,title,teller,teller_age,oor,language,year,plays FROM stories WHERE public=1 "
-            "ORDER BY (oor LIKE ?) DESC, (topic LIKE ?) DESC, (language LIKE ?) DESC, created_at DESC LIMIT 3",
-            (_like(oor), _like(topic), _like(language)),
-        ).fetchall()
-    return {"stories": [dict(r) for r in rows]}
+        rows = [dict(r) for r in con.execute(
+            f"SELECT {cols},title_en,summary,topic,transcript FROM stories WHERE public=1 "
+            "ORDER BY (oor LIKE ?) DESC, (topic LIKE ?) DESC, (language LIKE ?) DESC, created_at DESC",
+            (_like(oor), _like(topic), _like(language))).fetchall()]
+    matched_by = "hometown and language"
+    if topic.strip():
+        from agent import embed
+        try:
+            todo = [r for r in rows if r["id"] not in _STORY_VECTORS]
+            texts = [f"{r['title']}. {r['title_en']}. {r['summary']}. {r['oor']}. {r['topic']}. {r['transcript'][:400]}" for r in todo]
+            vectors = await embed([topic] + texts)
+            _STORY_VECTORS.update({r["id"]: v for r, v in zip(todo, vectors[1:])})
+            q = vectors[0]
+            score = {r["id"]: sum(a * b for a, b in zip(q, _STORY_VECTORS[r["id"]])) for r in rows}
+            rows.sort(key=lambda r: (r["oor"].lower() == oor.lower() and score[r["id"]] > 0.5, score[r["id"]]), reverse=True)
+            matched_by = "meaning (gemini-embedding-2), same oor first"
+        except Exception as exc:  # embeddings are a bonus; the SQL ranking above still answers
+            print(f"semantic search fallback: {exc!r}")
+    keep = cols.split(",")
+    return {"stories": [{k: r[k] for k in keep} for r in rows[:3]], "matched_by": matched_by}
 
 
 def play_story(story_id: str) -> dict:
@@ -267,6 +298,9 @@ async def build_episode(story_id: str, voice_clip: bytes) -> None:
     with connect() as con:
         con.execute("UPDATE stories SET book=?, image=?, audio=? WHERE id=?",
                     (json.dumps(book, ensure_ascii=False), image_name, json.dumps(audio), story_id))
+        con.executemany("INSERT INTO kin (elder_id,name,relation,detail,source,created_at) VALUES (?,?,?,?,?,?)",
+                        [(ELDER_ID, p.get("name", ""), p.get("relation", ""), p.get("detail", ""), story_id, now_iso())
+                         for p in book.get("people", []) if p.get("name")])
 
 
 async def check_scam(message_text: str, channel: str, asks: list | None = None, claimed_entity: str = "",
@@ -392,6 +426,71 @@ def escalate_helpline(reason: str, severity: str, summary: str = "") -> dict:
             "say": "Tell the elder calmly that help is being arranged, keep them talking, do not give medical advice."}
 
 
+def save_recipe(name: str, kind: str, ingredients: list | None = None, method: str = "", memory: str = "") -> dict:
+    """Paati's Kitchen & Remedy Book: a dish or home remedy in the elder's words, kept for the family."""
+    with connect() as con:
+        con.execute("INSERT INTO recipes (elder_id,name,kind,ingredients,method,memory,created_at) VALUES (?,?,?,?,?,?,?)",
+                    (ELDER_ID, name, kind, json.dumps(list(ingredients or []), ensure_ascii=False), method, memory, now_iso()))
+        size = con.execute("SELECT COUNT(*) FROM recipes WHERE elder_id=?", (ELDER_ID,)).fetchone()[0]
+    out = {"saved": True, "name": name, "kind": kind, "book_size": size, "shared_with": elder()["family_name"]}
+    if kind == "home_remedy":
+        out["note"] = "Kept as a family tradition, not as medical advice."
+    return out
+
+
+def add_to_family_tree(name: str, relation: str, detail: str = "") -> dict:
+    """Kudumbam: a person the elder mentions, placed on the family tree the grandchildren see."""
+    with connect() as con:
+        con.execute("INSERT INTO kin (elder_id,name,relation,detail,source,created_at) VALUES (?,?,?,?,'conversation',?)",
+                    (ELDER_ID, name, relation, detail, now_iso()))
+        size = con.execute("SELECT COUNT(*) FROM kin WHERE elder_id=?", (ELDER_ID,)).fetchone()[0]
+    return {"added": True, "name": name, "relation": relation, "family_tree_size": size}
+
+
+GAMES = ["antakshari", "vidukathai", "ogatu", "paheli", "proverb", "guess_the_year"]
+
+
+def game_score(game: str, points: int, note: str = "") -> dict:
+    """Memory games and Antakshari: a kind running score, so families and NGOs see minds kept busy."""
+    points = max(0, min(int(points), 10))
+    today = datetime.now(IST).date().isoformat()
+    with connect() as con:
+        con.execute("INSERT INTO games (elder_id,game,points,note,created_at) VALUES (?,?,?,?,?)",
+                    (ELDER_ID, game, points, note, now_iso()))
+        total = con.execute("SELECT COALESCE(SUM(points),0) FROM games WHERE elder_id=? AND created_at>=?",
+                            (ELDER_ID, today)).fetchone()[0]
+    return {"game": game, "points": points, "today_total": total}
+
+
+def calendar_link(title: str, when_iso: str, details: str) -> str:
+    """Google Calendar 'add event' link: no sign-in or API key, the family taps it and adds Meet in one click."""
+    start = datetime.fromisoformat(when_iso).astimezone(timezone.utc)
+    end = start + timedelta(minutes=30)
+    return "https://calendar.google.com/calendar/render?" + urlencode(
+        {"action": "TEMPLATE", "text": title, "dates": f"{start:%Y%m%dT%H%M%SZ}/{end:%Y%m%dT%H%M%SZ}", "details": details})
+
+
+def schedule_family_call(when_iso: str, note: str = "") -> dict:
+    """A video call with family, booked by voice: the family gets a Calendar invite link on their dashboard."""
+    e = elder()
+    link = calendar_link(f"Video call with {e['name']} {e['honorific']}".strip(), when_iso,
+                         (note + "\n\n" if note else "") + "Booked by voice on Talkeep. Add Google Meet video in the event.")
+    with connect() as con:
+        con.execute("INSERT INTO calls (elder_id,buddy_id,buddy_name,when_iso,note,status,created_at) VALUES (?,?,?,?,?,'family',?)",
+                    (ELDER_ID, "family", e["family_name"], when_iso, note, now_iso()))
+        con.execute("INSERT INTO alerts (elder_id,kind,severity,message,recipient,created_at) VALUES (?,?,?,?,?,?)",
+                    (ELDER_ID, "family_call", "info", f"{e['name']} wants a video call · {when_iso}", e["family_name"], now_iso()))
+    return {"booked": True, "with": e["family_name"], "when": when_iso, "calendar_link": link,
+            "how": f"{e['family_name']} gets a Google Calendar invite on the family page."}
+
+
+async def paperwork_help(topic: str) -> dict:
+    """Pension and paperwork guide (Jeevan Pramaan, PM Vaya Vandana, Aadhaar update...), from official sites via Google Search."""
+    from agent import paperwork
+
+    return await paperwork(topic, elder()["language"])
+
+
 # Free live All India Radio (Prasar Bharati) HLS streams, two per language, all answering on 6 Dec 2026.
 # The browser plays them through /radio/<key>/<file> on our own server, so no CORS settings are needed on the CDN.
 RADIO = {
@@ -421,6 +520,7 @@ TOOLS = {f.__name__: f for f in [
     find_thinnai_rooms, join_room, find_stories, play_story, save_story, match_buddy,
     schedule_call, set_reminder, log_wellbeing, notify_family, escalate_helpline,
     check_scam, read_document, whats_today, play_radio,
+    save_recipe, add_to_family_tree, game_score, schedule_family_call, paperwork_help,
 ]}
 
 
@@ -491,7 +591,7 @@ def family() -> dict:
             "rooms_joined": joins,
             "stories": q("SELECT id,title,title_en,public,tags,created_at,(book IS NOT NULL) AS book_ready FROM stories "
                          "WHERE elder_id=? ORDER BY created_at DESC", ELDER_ID),
-            "calls": q("SELECT buddy_name,when_iso,status FROM calls WHERE elder_id=? ORDER BY id DESC", ELDER_ID),
+            "calls": q("SELECT buddy_name,when_iso,status FROM calls WHERE elder_id=? AND status!='family' ORDER BY id DESC", ELDER_ID),
             "reminders": q("SELECT text,when_iso,repeat FROM reminders WHERE elder_id=? ORDER BY id DESC", ELDER_ID),
             "alerts": q("SELECT kind,severity,message,recipient,created_at FROM alerts WHERE elder_id=? AND kind!='scam_check' "
                         "ORDER BY id DESC LIMIT 5", ELDER_ID),
@@ -501,6 +601,48 @@ def family() -> dict:
                              "ORDER BY id DESC LIMIT 4", ELDER_ID),
             "documents": q("SELECT kind,facts,created_at FROM documents WHERE elder_id=? ORDER BY id DESC LIMIT 4", ELDER_ID),
             "events": q("SELECT ts,tool,ms FROM events ORDER BY id DESC LIMIT 12"),
+            "recipes": q("SELECT name,kind,ingredients,memory,created_at FROM recipes WHERE elder_id=? ORDER BY id DESC", ELDER_ID),
+            "kin": q("SELECT name,relation,detail,source FROM kin WHERE elder_id=? GROUP BY lower(name) ORDER BY id", ELDER_ID),
+            "words": [w for b in q("SELECT book FROM stories WHERE elder_id=? AND book IS NOT NULL ORDER BY created_at DESC", ELDER_ID)
+                      for w in json.loads(b["book"]).get("words", [])][:10],
+            "oor_map": [{**r, "map": "https://www.google.com/maps/search/?" + urlencode({"api": 1, "query": f"{r['oor']}, India"})}
+                        for r in q("SELECT oor,COUNT(*) AS stories,GROUP_CONCAT(title_en,' · ') AS titles FROM stories "
+                                   "WHERE public=1 OR elder_id=? GROUP BY oor ORDER BY stories DESC", ELDER_ID)],
+            "games": q("SELECT game,SUM(points) AS points,COUNT(*) AS rounds FROM games WHERE elder_id=? AND created_at>=? "
+                       "GROUP BY game ORDER BY points DESC", ELDER_ID, week_ago),
+            "family_calls": [{**c, "calendar_link": calendar_link(f"Video call with {e['name']} {e['honorific']}".strip(), c["when_iso"],
+                                                                  "Booked by voice on Talkeep. Add Google Meet video in the event.")}
+                             for c in q("SELECT when_iso,note FROM calls WHERE elder_id=? AND status='family' ORDER BY id DESC LIMIT 3", ELDER_ID)],
+        }
+
+
+def ops_stats() -> dict:
+    """Aggregate numbers only (no names, messages or transcripts) for the NGO insights agent and /ops."""
+    week_ago = (datetime.now(IST) - timedelta(days=7)).isoformat(timespec="seconds")
+    with connect() as con:
+        def q(sql, *params):
+            return [dict(r) for r in con.execute(sql, params).fetchall()]
+
+        def one(sql, *params):
+            return con.execute(sql, params).fetchone()[0]
+
+        return {
+            "window": "last 7 days", "elders_enrolled": one("SELECT COUNT(*) FROM elders"),
+            "languages": q("SELECT language,COUNT(*) AS elders FROM elders GROUP BY language"),
+            "sessions": one("SELECT COUNT(*) FROM sessions WHERE started_at>=?", week_ago),
+            "minutes_talking": round(one("SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE started_at>=?", week_ago) / 60, 1),
+            "average_mood_1_to_5": one("SELECT ROUND(AVG(mood),1) FROM wellbeing WHERE created_at>=?", week_ago),
+            "low_mood_days": one("SELECT COUNT(*) FROM wellbeing WHERE mood<=2 AND created_at>=?", week_ago),
+            "scam_checks_by_verdict": q("SELECT severity AS verdict,COUNT(*) AS n FROM alerts WHERE kind='scam_check' GROUP BY severity"),
+            "alerts_by_kind": q("SELECT kind,COUNT(*) AS n FROM alerts WHERE kind!='scam_check' GROUP BY kind"),
+            "documents_read_by_kind": q("SELECT kind,COUNT(*) AS n FROM documents GROUP BY kind"),
+            "stories": {"public": one("SELECT COUNT(*) FROM stories WHERE public=1 AND elder_id IS NOT NULL"),
+                        "family_only": one("SELECT COUNT(*) FROM stories WHERE public=0"),
+                        "episodes_ready": one("SELECT COUNT(*) FROM stories WHERE book IS NOT NULL")},
+            "recipes_and_remedies": q("SELECT kind,COUNT(*) AS n FROM recipes GROUP BY kind"),
+            "family_tree_people": one("SELECT COUNT(*) FROM kin"),
+            "game_points_by_game": q("SELECT game,SUM(points) AS points,COUNT(*) AS rounds FROM games WHERE created_at>=? GROUP BY game", week_ago),
+            "tool_use": q("SELECT tool,COUNT(*) AS calls,CAST(AVG(ms) AS INTEGER) AS avg_ms FROM events GROUP BY tool ORDER BY calls DESC"),
         }
 
 

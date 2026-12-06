@@ -1,13 +1,13 @@
 # Talkeep: India's lost verandah, rebuilt in voice
 
 Talkeep is a real-time vernacular voice companion for Indian elders, built on the **Gemini Live API (native audio-to-audio) on Google Cloud**.
-An elder taps one button and speaks in Tamil, Tanglish, Hindi or Hinglish. Gemini listens, reasons over their mood, hometown (*oor*) and history, and **acts**: it joins hometown listening rooms, plays other elders' stories, turns the elder's own story into an **Oor Radio episode in their real voice with a picture-book page for grandchildren abroad**, stops **digital-arrest and KYC scams** mid-call (Kavach), reads a medicine strip or pension letter from a photo, knows today's festival and rahu kalam, books buddy calls, sets reminders, nudges family, and escalates to Elder Line 14567 when there is danger.
+An elder picks Tamil, Kannada, Hindi or English on the first screen, taps one button and speaks, code-mixing freely. Gemini listens, reasons over their mood, hometown (*oor*) and history, and **acts**: it joins hometown listening rooms, plays other elders' stories, turns the elder's own story into an **Oor Radio episode in their real voice with a picture-book page for grandchildren abroad**, stops **digital-arrest and KYC scams** mid-call (Kavach), reads a medicine strip or pension letter from a photo, knows today's festival and rahu kalam, plays live All India Radio, keeps Paati's recipes and remedies and the family tree, plays Antakshari and riddles, guides pension paperwork, books buddy and family video calls, sets reminders, nudges family, and escalates to Elder Line 14567 when there is danger.
 
 Team Talkeep · YourStory × Hack2skill **Build with Google Gemini** · Open Innovation: Real-World Voice AI with Google Gemini
 
 | | |
 |---|---|
-| Live prototype | `https://<your-cloud-run-url>` (elder screen) and `/family` (family view) |
+| Live prototype | `https://talkeep-sfxqx4vp5a-el.a.run.app` (elder screen), `/family` (family view), `/ops` (NGO insights) |
 | Demo video | `<YouTube link>` |
 | Model | `gemini-3.8-live` on Vertex AI, region `asia-south1` (Mumbai) |
 
@@ -22,7 +22,7 @@ flowchart LR
   A[Elder speaks<br/>any phone / browser] -->|16 kHz PCM over WebSocket| B[Cloud Run<br/>FastAPI voice gateway]
   B -->|Live API session| C[Gemini 3.8 Live<br/>native audio + function calling]
   A -->|Show Thinnai photo| B
-  C -->|tool calls| D[Actions API<br/>14 typed tools]
+  C -->|tool calls| D[Actions API<br/>20 typed tools]
   D --> E[(SQLite store<br/>rooms, stories, calls, reminders,<br/>wellbeing, alerts, documents)]
   D -->|check_scam · whats_today| F[Gemini 3.8 Flash<br/>+ Google Search grounding]
   D -->|read_document| F2[Gemini 3.8 Flash<br/>vision, structured output]
@@ -55,13 +55,13 @@ Vertex AI documents that a Live session cannot combine Google Search grounding (
 | Commercial viability, measured | Live session-cost badge computed from Gemini's own usage metadata at list prices, including context re-billed each turn | `agent.py` `usage_cost`, `static/app.js` |
 | Vernacular, code-switched | Persona mirrors the elder's language mix; native audio needs no separate speech-to-text | `agent.py` `system_prompt` |
 | Meaningful Gemini use | Gemini Live picks listen / tell / connect / protect from intent, mood, oor and history; it orchestrates four more model jobs: grounded Flash (Kavach, panchang), Flash vision (documents), Flash TTS (episode host voices) and Nano Banana (illustration) | `agent.py` |
-| Actionable execution | 14 typed, **blocking** function declarations write to a real database; each call is shown in the action log and the family view | `tools.py` |
+| Actionable execution | 20 typed, **blocking** function declarations write to a real database; each call is shown in the action log and the family view | `tools.py` |
 | Story to shareable content (bonus) | Oor Radio episode in the elder's real voice, bilingual picture book, WhatsApp preview | `tools.build_episode`, `static/story.html` |
 | Acoustic resilience | `START_SENSITIVITY_LOW`, tuned `silence_duration_ms`, browser echo cancellation, noise suppression and auto gain | `agent.py` `live_config`, `static/app.js` |
 | Safety | Fall, pain, abuse or self-harm words trigger `escalate_helpline` in the same turn; stories publish only with consent; family alerts only with consent on file | `agent.py`, `tools.py` |
 | Measurable impact | Minutes not alone, scams stopped, rooms joined, stories told, calls booked, mood trend | `tools.family()`, `static/family.html` |
 
-## The 14 tools
+## The 20 tools
 
 | Tool | Writes |
 |---|---|
@@ -75,7 +75,35 @@ Vertex AI documents that a Live session cannot combine Google Search grounding (
 | `escalate_helpline` | `alerts` for Elder Line 14567 and family |
 | `check_scam` (Kavach) | `alerts` with verdict, Chakshu category and channel only (not the message); urgent family alert on a scam |
 | `read_document` | `documents` with the extracted facts (the photo itself is kept in memory only, never stored) |
-| `whats_today` | nothing; one grounded lookup per town per day, cached |
+| `whats_today` | nothing; one grounded lookup per town, language and day, cached |
+| `play_radio` | nothing; the browser plays live All India Radio (Vividh Bharati / Akashvani) in Tamil, Kannada or Hindi through `/radio/<station>/<file>`, with a backup station |
+| `save_recipe` | `recipes`: Paati's Kitchen & Remedy Book (remedies kept as tradition, never as medical advice) |
+| `add_to_family_tree` | `kin`: Kudumbam family tree; people named in saved stories are added from the storybook too |
+| `game_score` | `games`: Antakshari (song titles, never lyrics), vidukathai, ogatu, paheli, proverbs, guess the year |
+| `schedule_family_call` | `calls` and a family alert with a Google Calendar invite link (add Meet in one click) |
+| `paperwork_help` | nothing; Jeevan Pramaan, PM Vaya Vandana, SCSS, Aadhaar steps from official sites via grounded Flash |
+
+`find_stories` ranks by meaning across the whole oor archive with `gemini-embedding-2` when the elder names a topic, and falls back to hometown and language ranking if embeddings are unavailable.
+
+## The 15 features from the research, and their status
+
+| # | Feature | Status in this prototype |
+|---|---|---|
+| 1 | Kavach scam second opinion + digital-arrest circuit breaker | Built (`check_scam`) |
+| 2 | Show Thinnai: photo to spoken explanation | Built (`read_document`) |
+| 3 | Oor Radio episode + grandchild storybook | Built (`save_story` → `/story/<id>`) |
+| 4 | Inraiya Naal: festival, tithi, rahu kalam | Built (`whats_today`) |
+| 5 | Paati's Kitchen & Remedy Book | Built (`save_recipe`, family view) |
+| 6 | Kudumbam family tree from stories | Built (`add_to_family_tree` + people extracted into each storybook) |
+| 7 | Mother-tongue bridge for grandchildren | Built, light: five words per storybook page, collected on the family view |
+| 8 | Pension and paperwork voice guide | Built (`paperwork_help`, grounded Flash) |
+| 9 | Oor story map | Built, light: stories grouped by town with Google Maps links on the family view (Maps grounding is next) |
+| 10 | Voice-booked family video calls | Built, light: Google Calendar invite link; Calendar and Meet APIs with family sign-in are next |
+| 11 | Elder's own voice for episode intros | Roadmap: the episode already plays the elder's real recorded voice; voice replication is in Preview, not offered in India, and needs the elder's recorded consent |
+| 12 | Antakshari and memory-care games | Built (`game_score`, persona) |
+| 13 | Operator / NGO insights agent | Built, light: `/ops` page where Gemini Flash answers questions over aggregate numbers only; ADK + BigQuery is next |
+| 14 | Oor archive semantic search | Built (`gemini-embedding-2` inside `find_stories`) |
+| 15 | Missed-call / IVR bridge for feature phones | Roadmap: needs a telephony provider connected to the Live API |
 
 Every call is also logged to `events` with its arguments, result and duration, which gives an audit trail.
 

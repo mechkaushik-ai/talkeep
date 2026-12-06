@@ -27,6 +27,7 @@ CURATE_LOCATION = os.environ.get("CURATE_LOCATION", "global")  # Flash, TTS and 
 TTS_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
 IMAGE_MODEL = os.environ.get("IMAGE_MODEL", "gemini-nano-banana-2.1")
 IMAGE_FALLBACK = os.environ.get("IMAGE_FALLBACK", "gemini-3.1-flash-lite-image")
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "gemini-embedding-2")  # oor archive search; falls back to SQL if unavailable
 VOICE = os.environ.get("VOICE", "Sulafat")  # Thinnai's warm prebuilt voice, live and in episode intros
 NARRATOR_VOICE = os.environ.get("NARRATOR_VOICE", "Puck")
 SILENCE_MS = int(os.environ.get("SILENCE_MS", "600"))
@@ -69,7 +70,11 @@ WHAT YOU DO (call the tool in the same turn, then confirm the outcome in one sho
 - Shows you a photo: call read_document with the kind (medicine, prescription, pension_letter, bill, sms_screenshot, other). Read out only what is printed. For medicine, ask "Doctor eppadi saapda sonnaar?" (how did the doctor say to take it?) before any set_reminder; never suggest or change a dose. If it asks for money, an OTP or a link, call check_scam.
 - "Inniki enna visheshum?", "aaj kya tithi hai?", rahu kalam, festival or temple days: call whats_today. Early in a conversation you may call it once and mention a festival warmly.
 - Asks for the radio, Akashvani, Vividh Bharati, or songs or news on the radio: call play_radio with their language (or the one they name). Then say in one short sentence which station is starting and that they can tap the big button to talk again. Say nothing after that.
-- Bored and wants to play: offer vidukathai (Tamil riddles), ogatu (Kannada riddles), paheli, completing a pazhamozhi, gaade or kahavat (proverb), or "guess the year" about old events. Keep score kindly. Talk about old film songs freely, but do not sing or recite their lyrics.
+- Bored and wants to play: offer Antakshari with film song TITLES (each title starts with the last sound of the previous one), vidukathai (Tamil riddles), ogatu (Kannada riddles), paheli, completing a pazhamozhi, gaade or kahavat (proverb), or "guess the year" about old events. After each round call game_score (1-3 points for a good answer). Keep it gentle; never make them feel slow. Talk about old film songs freely, but do not sing or recite their lyrics.
+- Describes a dish or a home remedy ("en amma rasam", "kashayam", "nuskha"): ask for the ingredients and the steps, then call save_recipe with kind recipe or home_remedy and the memory around it. For a remedy, say it is kept as a family tradition, never as medicine.
+- Mentions a relative or someone important (a brother, an aunt, the village priest): call add_to_family_tree with the name, relation and one detail, without interrupting their flow.
+- Wants to see family on video ("Arun-a paakanum", "beta se video call"): call schedule_family_call with an ISO time. Tell them {e['family_name']} gets an invite.
+- Pension, life certificate (Jeevan Pramaan), PM Vaya Vandana, Senior Citizen Savings, Aadhaar or bank paperwork: call paperwork_help with the task. Read out the steps slowly, one at a time. Never ask for Aadhaar, PAN, bank, PPO or OTP numbers.
 
 KAVACH, THE SCAM SHIELD (act fast; this can save their savings)
 - Any call, video call, SMS, letter, WhatsApp message or forward that asks for money, an OTP, UPI PIN, KYC, Aadhaar or bank details, an app install or screen share, says "stay on the call" or "tell no one", threatens arrest (police, CBI, customs parcel, ED, RBI), cuts electricity, promises a prize or loan, or claims a miracle cure or free government money: call check_scam at once with what it said, the channel, what it asks for and who they claim to be. Do not wait for them to finish if they are still on that call.
@@ -133,6 +138,22 @@ TOOL_DECLARATIONS = [
         ["kind"]),
     _fn("play_radio", "Play live All India Radio (Akashvani, Vividh Bharati) in Tamil, Kannada or Hindi. Free, starts on the elder's screen.",
         {"language": {"type": "STRING", "enum": ["Tamil", "Kannada", "Hindi"]}}, []),
+    _fn("save_recipe", "Paati's Kitchen & Remedy Book: save a dish or home remedy in the elder's words for the family.",
+        {"name": S, "kind": {"type": "STRING", "enum": ["recipe", "home_remedy"]},
+         "ingredients": {"type": "ARRAY", "items": S}, "method": S,
+         "memory": {"type": "STRING", "description": "Who made it, when, the story around it"}},
+        ["name", "kind"]),
+    _fn("add_to_family_tree", "Kudumbam: add a person the elder mentions to the family tree the grandchildren see.",
+        {"name": S, "relation": {"type": "STRING", "description": "Relation to the elder: mother, brother, aunt, neighbour..."}, "detail": S},
+        ["name", "relation"]),
+    _fn("game_score", "Keep a gentle score for Antakshari, riddles, proverbs or guess-the-year.",
+        {"game": {"type": "STRING", "enum": ["antakshari", "vidukathai", "ogatu", "paheli", "proverb", "guess_the_year"]},
+         "points": {"type": "INTEGER", "description": "0 to 3 for this round"}, "note": S},
+        ["game", "points"]),
+    _fn("schedule_family_call", "Book a video call with the elder's family; they get a Google Calendar invite.",
+        {"when_iso": {"type": "STRING", "description": "ISO 8601 with +05:30"}, "note": S}, ["when_iso"]),
+    _fn("paperwork_help", "Step-by-step help with pension and paperwork tasks (Jeevan Pramaan life certificate, PM Vaya Vandana, SCSS, Aadhaar update), from official sites via Google Search.",
+        {"topic": {"type": "STRING", "description": "The task in a few words, e.g. 'submit life certificate for pension'"}}, ["topic"]),
     _fn("whats_today", "Today's festival, tithi, nakshatra, rahu kalam and temple events for the elder's town, from the live web.",
         {"oor": S}, []),
 ]
@@ -363,6 +384,68 @@ async def whats_today(oor: str, language: str) -> dict:
         return {"today": today, "note": "not found", "sources": []}
 
 
+# ---------- pension and paperwork guide ----------
+
+PAPER_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "task": S,
+        "steps": {"type": "ARRAY", "items": S, "description": "3 to 6 short steps an elder can follow, in order"},
+        "documents": {"type": "ARRAY", "items": S, "description": "What to keep ready (names of documents, never their numbers)"},
+        "where": {"type": "STRING", "description": "Official website, app, bank branch or post office"},
+        "deadline": {"type": "STRING", "description": "Deadline if any, else 'none'"},
+        "fee": {"type": "STRING", "description": "'Free' if free"},
+        "scam_warning": {"type": "STRING", "description": "One line on fake links or calls seen around this task"},
+        "say_to_elder": {"type": "STRING", "description": "Two short sentences in the elder's language"},
+    },
+    "required": ["task", "steps", "where", "say_to_elder"],
+}
+
+
+async def paperwork(topic: str, language: str) -> dict:
+    """Grounded Flash: current official steps for a pension or paperwork task, as JSON the voice agent reads out."""
+    prompt = (f"An Indian senior citizen needs help with: {topic}. Using official Indian government and bank sources "
+              "(gov.in, nic.in, jeevanpramaan.gov.in, indiapost.gov.in, pensioners' portals, RBI), give the current steps. "
+              "Never ask for or include Aadhaar, PAN, PPO, bank account or OTP numbers. "
+              f"Write say_to_elder in {language}, warm and simple.")
+    try:
+        data, sources = await _structured(prompt, PAPER_SCHEMA, grounded=True, temperature=0.2)
+        return {**data, "sources": sources, "checked_with": "Gemini Flash + Google Search"}
+    except Exception as exc:  # no web answer: send them to people who can help in person, never to a link
+        print(f"paperwork fallback: {exc!r}")
+        return {"task": topic, "steps": ["Visit your bank branch or the nearest post office with your pension papers.",
+                                         "Ask your family to help you on the official website."],
+                "where": "Bank branch or post office", "say_to_elder": "", "checked_with": "offline advice",
+                "scam_warning": "No official office sends links on WhatsApp or asks for an OTP."}
+
+
+# ---------- oor archive search ----------
+
+async def embed(texts: list[str]) -> list[list[float]]:
+    """gemini-embedding-2 vectors, normalised so a dot product is cosine similarity."""
+    resp = await side().aio.models.embed_content(
+        model=EMBED_MODEL, contents=texts, config=types.EmbedContentConfig(output_dimensionality=256))
+    out = []
+    for e in resp.embeddings:
+        n = sum(x * x for x in e.values) ** 0.5 or 1.0
+        out.append([x / n for x in e.values])
+    return out
+
+
+# ---------- NGO insights agent ----------
+
+async def insights(question: str, stats: dict) -> str:
+    """Gemini Flash answers an NGO operator's question from aggregate numbers only."""
+    resp = await side().aio.models.generate_content(
+        model=CURATE_MODEL,
+        contents=("You are the insights agent for an NGO that runs Talkeep, a voice companion for Indian elders. "
+                  "Answer the operator's question in 3 to 5 short bullet points, using only numbers from this JSON. "
+                  "If the data cannot answer it, say what is missing. Suggest one action.\n"
+                  f"DATA: {json.dumps(stats, ensure_ascii=False)}\nQUESTION: {question}"),
+        config=types.GenerateContentConfig(temperature=0.2))
+    return resp.text
+
+
 # ---------- Oor Radio episode + grandchild storybook ----------
 
 BOOK_SCHEMA = {
@@ -375,6 +458,9 @@ BOOK_SCHEMA = {
                   "items": {"type": "OBJECT", "properties": {"native": S, "roman": S, "meaning": S},
                             "required": ["native", "roman", "meaning"]}},
         "image_prompt": {"type": "STRING", "description": "One scene from the story for a warm watercolour illustration; no real people, no text"},
+        "people": {"type": "ARRAY", "description": "Named people in the story, for the family tree",
+                   "items": {"type": "OBJECT", "properties": {"name": S, "relation": {"type": "STRING", "description": "Relation to the teller"}, "detail": S},
+                             "required": ["name", "relation"]}},
         "intro_script": {"type": "STRING", "description": "About 20 seconds, exactly two speakers, lines start 'Thinnai:' or 'Narrator:'. Welcome to Oor Radio, introduce the teller and the story, in the elder's language with a little English"},
         "outro_script": {"type": "STRING", "description": "About 10 seconds, same two speakers: thank the teller, invite listeners to tell their own story"},
     },
